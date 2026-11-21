@@ -1,9 +1,11 @@
-const sharp = require('sharp');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
-const sourceDir = path.join(__dirname, 'in stuff');
+const sourceDir = path.join(__dirname, 'productsDetails');
 const uploadsDir = path.join(__dirname, 'uploads');
+const CATALOG_SOURCE = 'productsDetails-v1';
+
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
 
 function slugify(text) {
@@ -15,1262 +17,515 @@ function slugify(text) {
     .replace(/-+$/, '');
 }
 
-/**
- * Process a product image from source PNGs:
- * - Trim transparent whitespace, scale to fill a UNIFIED 1200×1200 canvas
- * - Convert to WebP at quality 92 (visually lossless, ~80-90% size reduction)
- * - Every product occupies the exact same canvas → identical visual presence
- * - Professional standard used by Optimum Nutrition, BSN, MuscleTech
- */
-async function processProductImage(sourceFilename) {
-  const sourcePath = path.join(sourceDir, sourceFilename);
-  const slug = slugify(path.basename(sourceFilename, path.extname(sourceFilename)));
-  const outputFilename = `product_${slug}.webp`;
-  const outputPath = path.join(uploadsDir, outputFilename);
+function fileHash(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
 
+/**
+ * Copy a source photo byte-for-byte. No resize, re-encode, or quality change.
+ */
+function copyOriginalImage(sourceFilename, outputSlug) {
+  const sourcePath = path.join(sourceDir, sourceFilename);
   if (!fs.existsSync(sourcePath)) {
-    if (fs.existsSync(outputPath)) {
-      return `/uploads/${outputFilename}`;
-    }
     console.warn(`  ⚠ Source image not found: ${sourceFilename}`);
     return null;
   }
-
-  // UNIFIED CANVAS — same dimensions for every single product
-  const CANVAS_SIZE = 1200;
-  const TARGET_HEIGHT = 1040; // 86.7% of 1200 - uniform professional nutrition standard
-  const MAX_WIDTH = 1100;     // maximum allowed width to guarantee margins
-
-  try {
-    // 1. Trim outer transparent whitespace so we isolate the exact bottle/tub
-    const trimmedBuffer = await sharp(sourcePath)
-      .trim()
-      .toBuffer({ resolveWithObject: true });
-    
-    const { width: trimW, height: trimH } = trimmedBuffer.info;
-
-    // 2. Scale uniformly so every product has the exact same 1040px height
-    let scale = TARGET_HEIGHT / trimH;
-    if (trimW * scale > MAX_WIDTH) {
-      scale = MAX_WIDTH / trimW;
-    }
-    const targetW = Math.round(trimW * scale);
-    const targetH = Math.round(trimH * scale);
-
-    // 3. Center on the uniform square canvas
-    const offsetX = Math.round((CANVAS_SIZE - targetW) / 2);
-    const offsetY = Math.round((CANVAS_SIZE - targetH) / 2);
-
-    const resizedBuffer = await sharp(trimmedBuffer.data)
-      .resize(targetW, targetH, { fit: 'inside' })
-      .toBuffer();
-
-    await sharp({
-      create: {
-        width: CANVAS_SIZE,
-        height: CANVAS_SIZE,
-        channels: 4,
-        background: { r: 0, g: 0, b: 0, alpha: 0 }
-      }
-    })
-      .composite([{
-        input: resizedBuffer,
-        top: offsetY,
-        left: offsetX
-      }])
-      .webp({
-        quality: 92,
-        effort: 6
-      })
-      .toFile(outputPath);
-
-    const stats = fs.statSync(outputPath);
-    const originalStats = fs.statSync(sourcePath);
-    const reduction = ((1 - stats.size / originalStats.size) * 100).toFixed(1);
-    console.log(`  ✓ ${sourceFilename} → ${outputFilename} [${CANVAS_SIZE}×${CANVAS_SIZE}, UNIFIED] (${reduction}% smaller)`);
-
-    return `/uploads/${outputFilename}`;
-  } catch (err) {
-    console.error(`  ✗ Failed to process ${sourceFilename}:`, err.message);
-    return null;
-  }
-}
-
-/**
- * Generate a category thumbnail from one of its product images
- */
-async function generateCategoryThumbnail(sourceFilename, categorySlug) {
-  const sourcePath = path.join(sourceDir, sourceFilename);
-  const outputFilename = `cat_${categorySlug}.webp`;
+  const ext = path.extname(sourceFilename).toLowerCase() || '.png';
+  const outputFilename = `product_${outputSlug}${ext}`;
   const outputPath = path.join(uploadsDir, outputFilename);
-
-  if (!fs.existsSync(sourcePath)) {
-    if (fs.existsSync(outputPath)) {
-      return `/uploads/${outputFilename}`;
-    }
-    return null;
+  fs.copyFileSync(sourcePath, outputPath);
+  const sourceSize = fs.statSync(sourcePath).size;
+  const outputSize = fs.statSync(outputPath).size;
+  if (sourceSize !== outputSize) {
+    throw new Error(`Image copy changed file size for ${sourceFilename}`);
   }
-
-  try {
-    await sharp(sourcePath)
-      .resize(600, 600, {
-        fit: 'cover',
-        position: 'centre'
-      })
-      .webp({ quality: 85, effort: 6 })
-      .toFile(outputPath);
-
-    return `/uploads/${outputFilename}`;
-  } catch (err) {
-    console.error(`  ✗ Failed to create category thumb for ${categorySlug}:`, err.message);
-    return null;
-  }
+  console.log(`  ✓ ${sourceFilename} → ${outputFilename} (original ${sourceSize} bytes, unchanged)`);
+  return `/uploads/${outputFilename}`;
 }
 
-// ============================================================
-// ISLAND NUTRITION PRODUCT CATALOG
-// Multi-flavor products are consolidated into single entries
-// with multiple images (one per flavor) and flavor entries
-// ============================================================
+const legacyDir = path.join(__dirname, 'legacyImages');
 
-const catalog = [
+const LEGACY_IMAGES = {
+  'GAINER_CHOCOLATE.txt': 'product_x-gainer-double-rich-chocolate.webp',
+  'GAINER_STRAW.RASP.txt': 'product_x-gainer-strawberryraspberry.webp',
+  'GAINER_VANILLA.PEAR.txt': 'product_x-gainer-vanilla-pear.webp',
+  'PWOX7_TROPICAL_320x85.txt': 'product_pwox7-tropical.webp',
+  'PWOX7_WATERMELON_320x85.txt': 'product_pwox7-watermelon.webp',
+  'X-SHRED_320x85.txt': 'product_pwo_x-shred.webp'
+};
+
+function copyLegacyImage(filename) {
+  const sourcePath = path.join(legacyDir, filename);
+  if (!fs.existsSync(sourcePath)) {
+    console.warn(`  ⚠ Previous product image not found: ${filename}`);
+    return null;
+  }
+  const outputPath = path.join(uploadsDir, filename);
+  fs.copyFileSync(sourcePath, outputPath);
+  const sourceSize = fs.statSync(sourcePath).size;
+  const outputSize = fs.statSync(outputPath).size;
+  if (sourceSize !== outputSize) {
+    throw new Error(`Image copy changed file size for ${filename}`);
+  }
+  console.log(`  ✓ restored ${filename} (${sourceSize} bytes, unchanged)`);
+  return `/uploads/${filename}`;
+}
+
+const FLAVOR_COLORS = {
+  'chocolate muffin': '#6b3a1f',
+  'salted caramel': '#d97706',
+  'vanilla swirl': '#f3e5c0',
+  'vanilla pear': '#e7d3a1',
+  chocolate: '#5c3317',
+  'strawberry raspberry': '#e11d48',
+  orange: '#f97316',
+  watermelon: '#ef4444',
+  unflavoured: '#94a3b8',
+  mango: '#f4a261',
+  pineapple: '#eab308',
+  lemon: '#facc15',
+  tropical: '#22c55e'
+};
+
+const IMAGE_MAP = {
+  'AMINO_ELECTROLYTES_320x85.txt': ['Amino Electrolytes Pineapple.png'],
+  'ARGININE_320x85.txt': ['Lemon Arginine.png'],
+  'ASHWAGANDHA_150x71.txt': ['Ashwagandha.png'],
+  'B_Complex_150x71.txt': ['B-Complex copy.png'],
+  'CARNITINE_SYNEPHRINE_180x71.txt': ['L-CARNITINE copy.png'],
+  'CLA_200x70.txt': ['CLA Softgel copy.png'],
+  'COLLAGEN_320x85.txt': ['Collagen+ Mango.png'],
+  'CREATINE_ORANGE_320x85.txt': ['Orange Creatine.png'],
+  'CREATINE_PURE_320x110 (1).txt': ['Creatine pure.png'],
+  'CREATINE_WATERMELON_320x85.txt': ['Watermelon Creatine.png'],
+  'C_VITAMIN_180x71.txt': ['VITAMIN C copy.png'],
+  'GABA_THEANINE_180x71.txt': ['GABA + L-Theanine.png'],
+  'GAINER_CHOCOLATE.txt': [],
+  'GAINER_STRAW.RASP.txt': [],
+  'GAINER_VANILLA.PEAR.txt': [],
+  'IN_D3_K2_145x54.txt': ['Premium Vitamin D3 + K2 Bottle.png'],
+  'IN_WHEY_CHOCOLATE_MUFFIN.txt': ['Chocolate Muffin Protein.png'],
+  'IN_WHEY_SALTED_CARAMEL.txt': ['Salted Caramel Whey Protein.png'],
+  'IN_WHEY_VANILLA_SWIRL.txt': ['Vanilla Whey Protein.png'],
+  'JOINT_SUPPORT_200x70.txt': ['joint+collagen copy.png'],
+  'MAGNESIUMX4_150x71.txt': ['MAGNESIUOM X4 copy.png'],
+  'MULTIWELL_180x71.txt': ['MULTIWELL copy.png'],
+  'PWOX7_TROPICAL_320x85.txt': [],
+  'PWOX7_WATERMELON_320x85.txt': [],
+  'TESTOPRO_200x70.txt': ['TESTO POWER copy.png'],
+  'X-SHRED_320x85.txt': [],
+  'ZMA_200x70.txt': ['ZMA copy.png']
+};
+
+const FEATURED_FILES = new Set([
+  'IN_WHEY_CHOCOLATE_MUFFIN.txt',
+  'IN_WHEY_SALTED_CARAMEL.txt',
+  'IN_WHEY_VANILLA_SWIRL.txt',
+  'CREATINE_ORANGE_320x85.txt',
+  'CREATINE_WATERMELON_320x85.txt',
+  'CREATINE_PURE_320x110 (1).txt'
+]);
+
+const CATEGORIES = [
   {
-    "category": {
-      "name": "Whey Protein",
-      "description": "WHEY X3 Protein Complex — premium triple-source whey protein with digestive enzyme blend. 22g protein, 3.9g carbs, 1.4g fat per serving. 67 servings per container.",
-      "sort_order": 10,
-      "thumbnailSource": "WHEY X3 CHOCOLATE MUFFIN.png"
-    },
-    "products": [
-      {
-        "name": "WHEY X3 Protein Complex",
-        "short_description": "Triple-Source Whey Protein — 22g Protein • 3.9g Carbs • 1.4g Fat • 67 Servings",
-        "description": "WHEY X3 is Island Nutrition's premium triple-source whey protein complex, combining whey concentrate, isolate, and hydrolysate for superior amino acid delivery. Enhanced with a digestive enzyme blend for maximum absorption and zero bloating. Available in three indulgent flavours: Chocolate Muffin, Salted Caramel, and Vanilla Swirl. 100% Premium Quality, Halal Suitable.",
-        "weight": "2000g",
-        "servings": "67",
-        "ingredients": "Whey Protein Concentrate, Whey Protein Isolate, Whey Protein Hydrolysate, Digestive Enzyme Blend (Protease, Lactase, Lipase), Natural & Artificial Flavors, Lecithin, Sucralose, Acesulfame-K.",
-        "usage_instructions": "Mix 1 scoop (30g) with 200-300ml cold water or milk. Shake well for 15-20 seconds. Consume post-workout or between meals for optimal protein intake.",
-        "is_featured": 1,
-        "specs": [
-          {
-            "name": "Protein per Serving",
-            "value": "22 g"
-          },
-          {
-            "name": "Carbohydrates",
-            "value": "3.9 g"
-          },
-          {
-            "name": "Fat",
-            "value": "1.4 g"
-          },
-          {
-            "name": "Servings per Container",
-            "value": "67"
-          },
-          {
-            "name": "Net Weight",
-            "value": "2000g"
-          },
-          {
-            "name": "Digestive Enzymes",
-            "value": "Included"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          },
-          {
-            "name": "Certification",
-            "value": "Halal Suitable"
-          }
-        ],
-        "flavors": [
-          {
-            "name": "Chocolate Muffin",
-            "color": "#78350f",
-            "image": "WHEY X3 CHOCOLATE MUFFIN.png"
-          },
-          {
-            "name": "Salted Caramel",
-            "color": "#d97706",
-            "image": "WHEY X3 SALTED CARAMEL.png"
-          },
-          {
-            "name": "Vanilla Swirl",
-            "color": "#fef3c7",
-            "image": "WHEY X3 VANILLA SWIRL.png"
-          }
-        ]
-      }
-    ]
+    name: 'Whey Protein',
+    description: 'Whey X3 protein complex with a digestive enzyme blend.',
+    sort_order: 10,
+    files: ['IN_WHEY_CHOCOLATE_MUFFIN.txt', 'IN_WHEY_SALTED_CARAMEL.txt', 'IN_WHEY_VANILLA_SWIRL.txt']
   },
   {
-    "category": {
-      "name": "Mass Gainers",
-      "description": "X-GAINER — 800 kcal per serving with over 61g protein. Massive calorie-dense mass builder with digestive enzyme blend for hardgainers seeking serious muscle volume.",
-      "sort_order": 20,
-      "thumbnailSource": "X-GAINER DOUBLE RICH CHOCOLATE.png"
-    },
-    "products": [
-      {
-        "name": "X-GAINER",
-        "short_description": "800 KCAL • Over 61g Protein Per Serving • Digestive Enzyme Blend",
-        "description": "X-GAINER is Island Nutrition's premium mass gainer delivering a massive 800 kcal and over 61g of protein per serving. Formulated with a digestive enzyme blend for smooth digestion and maximum nutrient uptake. Available in three rich flavours: Double Rich Chocolate, Strawberry & Raspberry, and Vanilla Pear. Swedish quality, Halal certified, 100% premium ingredients.",
-        "weight": "4000g",
-        "servings": "20",
-        "ingredients": "Maltodextrin, Whey Protein Concentrate, Whey Protein Isolate, Micellar Casein, Oat Flour, Cocoa Powder (Dutch Process), Digestive Enzyme Blend (Amylase, Protease, Lipase), MCT Powder, Lecithin, Natural & Artificial Flavors, Sucralose.",
-        "usage_instructions": "Mix 2 scoops (200g) with 500-700ml cold water or milk. Consume between meals or post-workout. For extreme mass gain, use milk instead of water.",
-        "is_featured": 1,
-        "specs": [
-          {
-            "name": "Calories per Serving",
-            "value": "800 kcal"
-          },
-          {
-            "name": "Protein per Serving",
-            "value": "Over 61 g"
-          },
-          {
-            "name": "Digestive Enzymes",
-            "value": "Included"
-          },
-          {
-            "name": "Servings per Container",
-            "value": "20"
-          },
-          {
-            "name": "Net Weight",
-            "value": "4000g"
-          },
-          {
-            "name": "Made In",
-            "value": "Sweden 🇸🇪"
-          },
-          {
-            "name": "Certification",
-            "value": "Halal Certified"
-          }
-        ],
-        "flavors": [
-          {
-            "name": "Double Rich Chocolate",
-            "color": "#451a03",
-            "image": "X-GAINER DOUBLE RICH CHOCOLATE.png"
-          },
-          {
-            "name": "Strawberry & Raspberry",
-            "color": "#e11d48",
-            "image": "X-GAINER STRAWBERRY&RASPBERRY.png"
-          },
-          {
-            "name": "Vanilla Pear",
-            "color": "#d4d68c",
-            "image": "X-GAINER VANILLA PEAR.png"
-          }
-        ]
-      }
-    ]
+    name: 'Mass Gainer',
+    description: 'Protein and carbohydrate gainer shakes.',
+    sort_order: 20,
+    files: ['GAINER_CHOCOLATE.txt', 'GAINER_STRAW.RASP.txt', 'GAINER_VANILLA.PEAR.txt']
   },
   {
-    "category": {
-      "name": "Pre-Workout",
-      "description": "High-intensity pre-workout formulas engineered for explosive energy, laser focus, endurance, and skin-splitting pumps. Made in Sweden with premium ingredients.",
-      "sort_order": 30,
-      "thumbnailSource": "PWOx7 TROPICAL.png"
-    },
-    "products": [
-      {
-        "name": "PWOx7",
-        "short_description": "Explosive Pre-Workout Formula — Energy • Focus • Endurance • Pump",
-        "description": "PWOx7 is Island Nutrition's flagship pre-workout formula, delivering 7 clinically dosed active compounds for explosive energy, razor-sharp mental focus, enhanced muscular endurance, and intense vascular pumps. Made in Sweden with Halal certification and 100% premium quality ingredients. Available in Tropical and Watermelon flavours.",
-        "weight": "320g",
-        "servings": "40",
-        "ingredients": "L-Citrulline Malate, Beta-Alanine, Caffeine Anhydrous, L-Tyrosine, Taurine, Alpha-GPC, AstraGin®, Natural & Artificial Flavors, Citric Acid, Sucralose, Silicon Dioxide.",
-        "usage_instructions": "Mix 1 scoop (8g) with 250-350ml cold water. Consume 20-30 minutes before training. Do not exceed 1 serving in a 24-hour period. Assess tolerance with half a scoop.",
-        "is_featured": 1,
-        "specs": [
-          {
-            "name": "L-Citrulline Malate",
-            "value": "6,000 mg"
-          },
-          {
-            "name": "Beta-Alanine",
-            "value": "3,200 mg"
-          },
-          {
-            "name": "Caffeine",
-            "value": "300 mg"
-          },
-          {
-            "name": "L-Tyrosine",
-            "value": "1,000 mg"
-          },
-          {
-            "name": "Alpha-GPC",
-            "value": "300 mg"
-          },
-          {
-            "name": "Servings",
-            "value": "40"
-          },
-          {
-            "name": "Net Weight",
-            "value": "320g"
-          },
-          {
-            "name": "Made In",
-            "value": "Sweden 🇸🇪"
-          },
-          {
-            "name": "Certification",
-            "value": "Halal Suitable"
-          }
-        ],
-        "flavors": [
-          {
-            "name": "Tropical",
-            "color": "#f59e0b",
-            "image": "PWOx7 TROPICAL.png"
-          },
-          {
-            "name": "Watermelon",
-            "color": "#ef4444",
-            "image": "PWOx7 WATERMELON.png"
-          }
-        ]
-      },
-      {
-        "name": "X-SHRED Pre-Workout",
-        "short_description": "Pre-Workout Thermogenic Formula — Shred • Focus • Energy",
-        "description": "X-SHRED is Island Nutrition's cutting-edge pre-workout formula designed for those focused on shredding and definition. Combining energy-boosting compounds with thermogenic agents, X-SHRED helps maximize fat oxidation during training while maintaining peak performance. Ice Tea Lime flavour for a crisp, refreshing pre-training drink. Made in Sweden, Halal certified.",
-        "weight": "320g",
-        "servings": "35",
-        "ingredients": "L-Citrulline, Acetyl L-Carnitine, Caffeine Anhydrous, Green Tea Extract, Beta-Alanine, L-Tyrosine, Synephrine HCl, BioPerine®, Natural & Artificial Ice Tea Lime Flavor, Citric Acid, Sucralose.",
-        "usage_instructions": "Mix 1 scoop with 250-350ml cold water. Consume 20-30 minutes before training. Start with half a scoop to assess tolerance.",
-        "is_featured": 1,
-        "is_new": 1,
-        "badge_text": "NEW",
-        "specs": [
-          {
-            "name": "L-Citrulline",
-            "value": "4,000 mg"
-          },
-          {
-            "name": "Acetyl L-Carnitine",
-            "value": "1,500 mg"
-          },
-          {
-            "name": "Green Tea Extract",
-            "value": "500 mg"
-          },
-          {
-            "name": "Caffeine",
-            "value": "250 mg"
-          },
-          {
-            "name": "Synephrine HCl",
-            "value": "30 mg"
-          },
-          {
-            "name": "Flavour",
-            "value": "Ice Tea Lime"
-          },
-          {
-            "name": "Servings",
-            "value": "35"
-          },
-          {
-            "name": "Net Weight",
-            "value": "320g"
-          },
-          {
-            "name": "Made In",
-            "value": "Sweden 🇸🇪"
-          },
-          {
-            "name": "Certification",
-            "value": "Halal Suitable"
-          }
-        ],
-        "flavors": [
-          {
-            "name": "Ice Tea Lime",
-            "color": "#84cc16",
-            "image": "PWO_X-SHRED.png"
-          }
-        ]
-      }
-    ]
+    name: 'Creatine',
+    description: 'Creatine monohydrate for short, high-intensity training.',
+    sort_order: 30,
+    files: ['CREATINE_ORANGE_320x85.txt', 'CREATINE_WATERMELON_320x85.txt', 'CREATINE_PURE_320x110 (1).txt']
   },
   {
-    "category": {
-      "name": "Creatine",
-      "description": "Micronized Creatine Monohydrate 200 Mesh — ultra-fine, fast-dissolving creatine formulas for explosive strength, power output, and muscle cell volumization.",
-      "sort_order": 40,
-      "thumbnailSource": "CREATINE ORANGE.png"
-    },
-    "products": [
-      {
-        "name": "Creatine Monohydrate 200 Mesh",
-        "short_description": "Micronized Creatine Monohydrate • 60 Servings • 360g • Ultra-Fine 200 Mesh",
-        "description": "Island Nutrition's Creatine Monohydrate features a 200 Mesh ultra-fine grade for superior solubility and absorption. Delivers 5,000 mg pure creatine monohydrate per serving to replenish cellular ATP, enhance explosive strength, and support muscle cell volumization. Halal certified and 100% premium quality. Available in Orange and Watermelon flavours.",
-        "weight": "360g",
-        "servings": "60",
-        "ingredients": "100% Micronized Creatine Monohydrate (200 Mesh), Citric Acid, Natural & Artificial Flavors, Sucralose.",
-        "usage_instructions": "Mix 1 scoop (6g providing 5g creatine) with 200-300ml cold water. Take daily, preferably post-workout or with a meal. No loading phase required.",
-        "is_featured": 1,
-        "specs": [
-          {
-            "name": "Creatine Monohydrate",
-            "value": "5,000 mg per serving"
-          },
-          {
-            "name": "Mesh Grade",
-            "value": "200 Mesh Ultra-Fine"
-          },
-          {
-            "name": "Servings",
-            "value": "60"
-          },
-          {
-            "name": "Net Weight",
-            "value": "360g"
-          },
-          {
-            "name": "Certification",
-            "value": "Halal Certified"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "flavors": [
-          {
-            "name": "Orange",
-            "color": "#f97316",
-            "image": "CREATINE ORANGE.png"
-          },
-          {
-            "name": "Watermelon",
-            "color": "#ef4444",
-            "image": "CREATINE WATERMELON.png"
-          }
-        ]
-      },
-      {
-        "name": "Creatine Monohydrate Mesh 200 (Unflavoured)",
-        "short_description": "Micronized Creatine Monohydrate with Taurine & Vitamin B6 • 96 Servings • 500g",
-        "description": "Pure micronized Creatine Monohydrate (Mesh 200) synergistically enhanced with Taurine and Vitamin B6 for optimal cellular uptake, hydration, and energy metabolism. Provides an incredible 96 servings in a 500g tub. Unflavoured for easy stacking with pre-workout or protein shakes. 100% Premium Quality, Halal Certified.",
-        "weight": "500g",
-        "servings": "96",
-        "ingredients": "Micronized Creatine Monohydrate (200 Mesh), Taurine, Vitamin B6 (Pyridoxine HCl).",
-        "usage_instructions": "Mix 1 scoop (approx. 5.2g) with 200-300ml cold water, juice, or your post-workout protein shake. Consume daily. No loading phase required.",
-        "is_featured": 1,
-        "is_new": 1,
-        "badge_text": "NEW",
-        "specs": [
-          {
-            "name": "Creatine Monohydrate",
-            "value": "5,000 mg per serving"
-          },
-          {
-            "name": "Active Formula",
-            "value": "Taurine & Vitamin B6 Enhanced"
-          },
-          {
-            "name": "Mesh Grade",
-            "value": "200 Mesh Ultra-Fine"
-          },
-          {
-            "name": "Servings",
-            "value": "96"
-          },
-          {
-            "name": "Net Weight",
-            "value": "500g"
-          },
-          {
-            "name": "Flavour",
-            "value": "Unflavoured"
-          },
-          {
-            "name": "Certification",
-            "value": "Halal Certified"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "flavors": [
-          {
-            "name": "Unflavoured",
-            "color": "#e2e8f0",
-            "image": "CREATINE UNFLAVOURED.png"
-          }
-        ]
-      }
-    ]
+    name: 'Pre-Workout',
+    description: 'Pre-workout formulas for energy, focus, and training performance.',
+    sort_order: 40,
+    files: ['PWOX7_TROPICAL_320x85.txt', 'PWOX7_WATERMELON_320x85.txt', 'X-SHRED_320x85.txt']
   },
   {
-    "category": {
-      "name": "Amino Acids",
-      "description": "Complete essential amino acid and electrolyte formulas for intra-workout endurance, rapid recovery, and optimal muscle hydration.",
-      "sort_order": 50,
-      "thumbnailSource": "AMINO.png"
-    },
-    "products": [
-      {
-        "name": "Amino Electrolytes EAA & BCAA",
-        "short_description": "Complete EAA & BCAA Formula with Electrolyte Complex • Pineapple • 23 Servings • 400g",
-        "description": "Island Nutrition's Amino Electrolytes combines a complete spectrum of Essential Amino Acids (EAAs) and Branched-Chain Amino Acids (BCAAs) with key hydration electrolytes. Engineered to fuel intra-workout endurance, prevent muscle breakdown, accelerate recovery, and maintain optimal cellular hydration. Refreshing Pineapple flavour. Made in Sweden, Halal suitable.",
-        "weight": "400g",
-        "servings": "23",
-        "ingredients": "EAA & BCAA Matrix (L-Leucine, L-Isoleucine, L-Valine, L-Lysine, L-Threonine, L-Phenylalanine, L-Methionine, L-Histidine, L-Tryptophan), Electrolyte Complex (Sodium Chloride, Potassium Citrate, Magnesium Bisglycinate, Calcium Citrate), Citric Acid, Natural Pineapple Flavour, Sucralose, Sunflower Lecithin.",
-        "usage_instructions": "Mix 1 scoop (approx. 17.4g) with 400-500ml cold water. Consume during or immediately after training for optimal recovery and hydration.",
-        "is_featured": 1,
-        "is_new": 1,
-        "badge_text": "NEW",
-        "specs": [
-          {
-            "name": "EAA & BCAA Matrix",
-            "value": "Full Spectrum Essential Amino Acids"
-          },
-          {
-            "name": "Electrolytes",
-            "value": "Sodium, Potassium, Magnesium, Calcium"
-          },
-          {
-            "name": "Flavour",
-            "value": "Pineapple"
-          },
-          {
-            "name": "Servings",
-            "value": "23"
-          },
-          {
-            "name": "Net Weight",
-            "value": "400g"
-          },
-          {
-            "name": "Sugar Free",
-            "value": "Yes"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          },
-          {
-            "name": "Certification",
-            "value": "Halal Suitable"
-          }
-        ],
-        "flavors": [
-          {
-            "name": "Pineapple",
-            "color": "#facc15",
-            "image": "AMINO.png"
-          }
-        ]
-      },
-      {
-        "name": "Arginine (L-Arginine HCl)",
-        "short_description": "L-Arginine HCl Nitric Oxide Precursor • Lemon • 37 Servings • 300g",
-        "description": "Island Nutrition's ARGININE delivers ultra-pure L-Arginine HCl, a direct precursor to nitric oxide synthesis. Enhances endothelial vasodilation, increases vascular blood flow to working muscle tissue, and delivers intense muscular pumps and vascularity. Delicious Lemon flavour in a 300g tub. 37 servings.",
-        "weight": "300g",
-        "servings": "37",
-        "ingredients": "L-Arginine HCl, Citric Acid, Natural Lemon Flavour, Malic Acid, Sucralose, Curcumin Extract (Color).",
-        "usage_instructions": "Mix 1 scoop (approx. 8.1g) with 250-350ml cold water 20-30 minutes before physical training.",
-        "is_featured": 0,
-        "is_new": 1,
-        "badge_text": "NEW",
-        "specs": [
-          {
-            "name": "Active",
-            "value": "L-Arginine HCl"
-          },
-          {
-            "name": "Flavour",
-            "value": "Lemon"
-          },
-          {
-            "name": "Servings",
-            "value": "37"
-          },
-          {
-            "name": "Net Weight",
-            "value": "300g"
-          },
-          {
-            "name": "Function",
-            "value": "Nitric Oxide Precursor & Vascular Pumps"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "flavors": [
-          {
-            "name": "Lemon",
-            "color": "#eab308",
-            "image": "ARGININE.png"
-          }
-        ]
-      }
-    ]
+    name: 'Amino Acids',
+    description: 'Amino acid formulas for training, pumps, and recovery.',
+    sort_order: 50,
+    files: ['AMINO_ELECTROLYTES_320x85.txt', 'ARGININE_320x85.txt', 'GABA_THEANINE_180x71.txt', 'CARNITINE_SYNEPHRINE_180x71.txt']
   },
   {
-    "category": {
-      "name": "Weight Loss",
-      "description": "Thermogenic fat-burning formulas, L-Carnitine blends, and metabolic rate activators designed to maximize fat oxidation and support your cutting phase.",
-      "sort_order": 60,
-      "thumbnailSource": "L-CARNITINE_SYNEPHRINE.png"
-    },
-    "products": [
-      {
-        "name": "L-Carnitine + Synephrine",
-        "short_description": "Dual-Action Thermogenic Formula — L-Carnitine & Synephrine • 60 Capsules • 30 Servings",
-        "description": "Island Nutrition's L-Carnitine + Synephrine combines dual active metabolic compounds to accelerate fat transport and thermogenesis. L-Carnitine transports long-chain fatty acids into mitochondria for clean energy production, while Synephrine HCl boosts resting metabolic rate and energy expenditure. 60 capsules.",
-        "weight": "60 Capsules",
-        "servings": "30",
-        "ingredients": "L-Carnitine L-Tartrate, Acetyl L-Carnitine, Synephrine HCl, Vitamin B6, BioPerine® Black Pepper Extract, Vegetable Cellulose Capsule.",
-        "usage_instructions": "Take recommended dose 30 minutes before cardio or training. Can also be taken with meals for metabolic support throughout the day.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Form",
-            "value": "60 Capsules / Kapslar"
-          },
-          {
-            "name": "Servings",
-            "value": "30 Servings"
-          },
-          {
-            "name": "Formula",
-            "value": "Dual Active Formula"
-          },
-          {
-            "name": "L-Carnitine",
-            "value": "Fatty Acid Oxidation Support"
-          },
-          {
-            "name": "Synephrine",
-            "value": "Thermogenic Metabolic Rate Activator"
-          },
-          {
-            "name": "BioPerine®",
-            "value": "Enhanced Bioavailability"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "L-CARNITINE_SYNEPHRINE.png"
-      },
-      {
-        "name": "CLA",
-        "short_description": "Conjugated Linoleic Acid — Body Composition & Lean Muscle Support • 90 Softgels • 45 Servings",
-        "description": "CLA (Conjugated Linoleic Acid) from Island Nutrition supports healthy body composition by promoting lean muscle retention while aiding fat metabolism. A stimulant-free staple supplement derived from pure safflower oil. 90 softgels.",
-        "weight": "90 Softgels",
-        "servings": "45",
-        "ingredients": "Conjugated Linoleic Acid (from Safflower Oil), Gelatin Softgel Capsule, Glycerin.",
-        "usage_instructions": "Take 1-2 softgels with meals, 2-3 times daily. Best results with a balanced diet and regular exercise.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Active",
-            "value": "Conjugated Linoleic Acid"
-          },
-          {
-            "name": "Form",
-            "value": "90 Softgels"
-          },
-          {
-            "name": "Servings",
-            "value": "45 Servings"
-          },
-          {
-            "name": "Source",
-            "value": "Pure Safflower Oil"
-          },
-          {
-            "name": "Stimulant Free",
-            "value": "Yes"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "CLA.png"
-      }
-    ]
+    name: 'Collagen & Joint',
+    description: 'Collagen and joint-support formulas.',
+    sort_order: 60,
+    files: ['COLLAGEN_320x85.txt', 'JOINT_SUPPORT_200x70.txt']
   },
   {
-    "category": {
-      "name": "Testo & Performance",
-      "description": "Natural testosterone optimization, hormonal balance, and male performance support formulas with clinically studied herbal extracts and essential minerals.",
-      "sort_order": 70,
-      "thumbnailSource": "TESTO POWER.png"
-    },
-    "products": [
-      {
-        "name": "TESTO POWER",
-        "short_description": "Zinc + Botanical Complex for Natural Testosterone & Vitality • 120 Capsules • 60 Servings",
-        "description": "TESTO POWER is Island Nutrition's advanced male performance formula featuring Zinc paired with an evidence-based botanical complex. Designed to support optimal testosterone synthesis, vitality, strength progression, and athletic drive. 120 capsules.",
-        "weight": "120 Capsules",
-        "servings": "60",
-        "ingredients": "Ashwagandha Root Extract (KSM-66®), Fenugreek Seed Extract, Tribulus Terrestris, Zinc Bisglycinate, Boron Citrate, Vitamin D3, Magnesium, BioPerine®, Vegetable Cellulose Capsule.",
-        "usage_instructions": "Take the recommended dose daily with a meal. Best taken with breakfast or 30-45 minutes before training.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Formula",
-            "value": "Zinc + Botanical Complex"
-          },
-          {
-            "name": "Form",
-            "value": "120 Capsules / Kapslar"
-          },
-          {
-            "name": "Servings",
-            "value": "60 Servings"
-          },
-          {
-            "name": "Benefits",
-            "value": "Testosterone Support, Vitality & Strength"
-          },
-          {
-            "name": "Zinc Source",
-            "value": "Bisglycinate Chelate"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "TESTO POWER.png"
-      },
-      {
-        "name": "ZMA",
-        "short_description": "Zinc • Magnesium • B6 Synergy for Sleep & Recovery • 90 Capsules • 45 Servings",
-        "description": "Island Nutrition's ZMA unites highly bioavailable Zinc, Magnesium, and Vitamin B6 to optimize night-time hormonal balance, facilitate restorative deep sleep, and accelerate muscle tissue recovery. 90 capsules.",
-        "weight": "90 Capsules",
-        "servings": "45",
-        "ingredients": "Zinc Monomethionine Aspartate, Magnesium Aspartate, Pyridoxine HCl (Vitamin B6), Vegetable Cellulose Capsule.",
-        "usage_instructions": "Take 2-3 capsules 30-60 minutes before bedtime on an empty stomach.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Synergy",
-            "value": "Zinc • Magnesium • B6"
-          },
-          {
-            "name": "Form",
-            "value": "90 Capsules / Kapslar"
-          },
-          {
-            "name": "Servings",
-            "value": "45 Servings"
-          },
-          {
-            "name": "Timing",
-            "value": "Bedtime Recovery & Sleep Optimization"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "ZMA.png"
-      }
-    ]
-  },
-  {
-    "category": {
-      "name": "Joint & Recovery",
-      "description": "Joint support complexes and collagen formulas to protect connective tissue, reduce joint discomfort, and accelerate recovery from intense training.",
-      "sort_order": 80,
-      "thumbnailSource": "JOINT COMPLEX.png"
-    },
-    "products": [
-      {
-        "name": "Collagen+",
-        "short_description": "Collagen+ with MSM, Sodium Hyaluronate & Q10 • Mango • 27 Servings • 300g",
-        "description": "Island Nutrition's COLLAGEN+ combines premium hydrolyzed collagen peptides with MSM, Sodium Hyaluronate (Hyaluronic Acid), and Coenzyme Q10 for comprehensive joint, skin, tendon, and cellular vitality support. Refreshing Mango flavour in a 300g powder tub. 27 servings.",
-        "weight": "300g",
-        "servings": "27",
-        "ingredients": "Hydrolyzed Collagen Peptides, MSM (Methylsulfonylmethane), Sodium Hyaluronate, Coenzyme Q10, Citric Acid, Natural Mango Flavour, Sucralose, Beta-Carotene.",
-        "usage_instructions": "Mix 1 scoop (approx. 11g) with 250-300ml cold water once daily, preferably in the morning or post-workout.",
-        "is_featured": 0,
-        "is_new": 1,
-        "badge_text": "NEW",
-        "specs": [
-          {
-            "name": "Actives",
-            "value": "MSM | Sodium Hyaluronate | Q10"
-          },
-          {
-            "name": "Flavour",
-            "value": "Mango"
-          },
-          {
-            "name": "Servings",
-            "value": "27"
-          },
-          {
-            "name": "Net Weight",
-            "value": "300g"
-          },
-          {
-            "name": "Collagen Form",
-            "value": "Hydrolyzed Bioactive Peptides"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "flavors": [
-          {
-            "name": "Mango",
-            "color": "#fb923c",
-            "image": "COLLAGEN.png"
-          }
-        ]
-      },
-      {
-        "name": "Joint Complex",
-        "short_description": "Collagen • MSM • Glucosamine Matrix for Joint & Cartilage Health • 90 Capsules • 45 Servings",
-        "description": "Joint Complex is Island Nutrition's premium triple-action formula featuring Collagen, MSM, and Glucosamine to maintain joint cartilage integrity, improve connective tissue resilience, and alleviate exercise-induced joint stiffness. 90 capsules.",
-        "weight": "90 Capsules",
-        "servings": "45",
-        "ingredients": "Glucosamine Sulfate, Chondroitin Sulfate, MSM (Methylsulfonylmethane), Collagen, Hyaluronic Acid, Turmeric Extract (Curcumin), Boswellia Extract, Vitamin C, Manganese, Vegetable Cellulose Capsule.",
-        "usage_instructions": "Take 2-3 capsules daily with food. Allow 4-6 weeks for optimal joint support benefits.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Key Actives",
-            "value": "Collagen • MSM • Glucosamine"
-          },
-          {
-            "name": "Form",
-            "value": "90 Capsules / Kapslar"
-          },
-          {
-            "name": "Servings",
-            "value": "45 Servings"
-          },
-          {
-            "name": "Function",
-            "value": "Cartilage Integrity, Joint Flexibility & Comfort"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "JOINT COMPLEX.png"
-      }
-    ]
-  },
-  {
-    "category": {
-      "name": "Vitamins & Minerals",
-      "description": "Essential micronutrient supplements for overall health, immune support, bone strength, and optimal physiological function. Premium quality, lab tested.",
-      "sort_order": 90,
-      "thumbnailSource": "VITAMIN C.png"
-    },
-    "products": [
-      {
-        "name": "MULTIWELL",
-        "short_description": "Complete Vitamins + Minerals Formula for Active Lifestyles • 90 Tablets • 90 Servings",
-        "description": "MULTIWELL is Island Nutrition's comprehensive daily multi-nutrient formula delivering an essential matrix of vitamins and chelated minerals to maintain vitality, optimize physiological performance, and support overall health. 90 tablets.",
-        "weight": "90 Tablets",
-        "servings": "90",
-        "ingredients": "Vitamin A, C, D3, E, K2, B-Complex, Zinc Bisglycinate, Magnesium, Selenium, Chromium, Iron, CoQ10, BioPerine®, Microcrystalline Cellulose, Tablet Coating, Magnesium Stearate.",
-        "usage_instructions": "Take 1 tablet daily with a meal.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Composition",
-            "value": "Vitamins + Minerals Complete Spectrum"
-          },
-          {
-            "name": "Form",
-            "value": "90 Tablets / Tabletter"
-          },
-          {
-            "name": "Servings",
-            "value": "90 Servings"
-          },
-          {
-            "name": "Target",
-            "value": "Daily Health, Immune & Vitality Support"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "MULTIWELL.png"
-      },
-      {
-        "name": "Magnesium X4",
-        "short_description": "Four Bioavailable Forms of Magnesium for Muscle & Nerve Support • 60 Capsules • 30 Servings",
-        "description": "Magnesium X4 combines four highly bioavailable forms of magnesium (Bisglycinate, Taurate, Malate, and Citrate) for optimal absorption. Promotes neuromuscular relaxation, reduces muscle cramping, and enhances recovery and sleep quality. 60 capsules.",
-        "weight": "60 Capsules",
-        "servings": "30",
-        "ingredients": "Magnesium Bisglycinate, Magnesium Taurate, Magnesium Malate, Magnesium Citrate, Vegetable Cellulose Capsule.",
-        "usage_instructions": "Take 2 capsules daily, preferably in the evening with food.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Magnesium Forms",
-            "value": "Four Forms (Bisglycinate, Taurate, Malate, Citrate)"
-          },
-          {
-            "name": "Form",
-            "value": "60 Capsules / Kapslar"
-          },
-          {
-            "name": "Servings",
-            "value": "30 Servings"
-          },
-          {
-            "name": "Benefits",
-            "value": "Muscle Function, Nerve Support & Recovery"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "MAGNESIUM X4.png"
-      },
-      {
-        "name": "Vitamin D3 + K2",
-        "short_description": "Daily Vitamin Formula with 5000 IU Vitamin D & Synergistic K2 • 60 Tablets • 60 Servings",
-        "description": "Island Nutrition's Vitamin D3 + K2 provides a clinical 5000 IU dose of Vitamin D3 combined with Vitamin K2 (MK-7) to optimize calcium metabolism, strengthen bone density, and support immune and cardiovascular health. 60 tablets.",
-        "weight": "60 Tablets",
-        "servings": "60",
-        "ingredients": "Cholecalciferol (Vitamin D3), Menaquinone-7 (Vitamin K2 as MK-7), Microcrystalline Cellulose, Tablet Coating, Magnesium Stearate.",
-        "usage_instructions": "Take 1 tablet daily with a meal for optimal absorption.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Vitamin D3",
-            "value": "5000 IU"
-          },
-          {
-            "name": "Vitamin K2",
-            "value": "MK-7 Synergistic Form"
-          },
-          {
-            "name": "Form",
-            "value": "60 Tablets / Tabletter"
-          },
-          {
-            "name": "Servings",
-            "value": "60 Servings"
-          },
-          {
-            "name": "Support",
-            "value": "Bone Density, Immune & Cardiovascular"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "VITAMIN D3_K2.png"
-      },
-      {
-        "name": "Vitamin C",
-        "short_description": "Essential Antioxidant & High-Potency Vitamin C • 60 Capsules • 30 Servings",
-        "description": "Island Nutrition's Vitamin C delivers high-potency ascorbic acid for robust immune defense, cellular antioxidant protection, and collagen synthesis support. Essential for hard-training athletes. 60 capsules.",
-        "weight": "60 Capsules",
-        "servings": "30",
-        "ingredients": "Ascorbic Acid (Vitamin C), Microcrystalline Cellulose, Vegetable Cellulose Capsule, Magnesium Stearate.",
-        "usage_instructions": "Take 1 capsule daily with food and water.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Active",
-            "value": "Vitamin C (Ascorbic Acid)"
-          },
-          {
-            "name": "Form",
-            "value": "60 Capsules / Kapslar"
-          },
-          {
-            "name": "Servings",
-            "value": "30 Servings"
-          },
-          {
-            "name": "Benefit",
-            "value": "Essential Antioxidant & Immune Support"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "VITAMIN C.png"
-      },
-      {
-        "name": "B-Complex",
-        "short_description": "Full Spectrum B-Vitamins for Cellular Energy & Nervous System • 60 Capsules • 30 Servings",
-        "description": "Island Nutrition's B-Complex delivers a comprehensive, full-spectrum profile of essential B-vitamins to drive cellular energy metabolism, support neurological health, and reduce fatigue. 60 capsules.",
-        "weight": "60 Capsules",
-        "servings": "30",
-        "ingredients": "Thiamine (B1), Riboflavin (B2), Niacin (B3), Pantothenic Acid (B5), Pyridoxine (B6), Biotin (B7), Folate (B9 as Methylfolate), Methylcobalamin (B12), Vegetable Cellulose Capsule.",
-        "usage_instructions": "Take 1 capsule daily with food.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Profile",
-            "value": "Full Spectrum B-Vitamins (B1-B12)"
-          },
-          {
-            "name": "Form",
-            "value": "60 Capsules / Kapslar"
-          },
-          {
-            "name": "Servings",
-            "value": "30 Servings"
-          },
-          {
-            "name": "Function",
-            "value": "Energy Metabolism & Nervous System"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "B-COMPLEX.png"
-      }
-    ]
-  },
-  {
-    "category": {
-      "name": "Health & Wellness",
-      "description": "Adaptogenic herbs, nootropics, and specialty supplements for stress management, cognitive function, sleep quality, and overall well-being.",
-      "sort_order": 100,
-      "thumbnailSource": "ASHWAGANDHA.png"
-    },
-    "products": [
-      {
-        "name": "Ashwagandha",
-        "short_description": "Withania Somnifera Adaptogen for Cortisol Balance & Stress Relief • 60 Capsules • 30 Servings",
-        "description": "Island Nutrition's Ashwagandha delivers pure Withania Somnifera root extract, an ancient adaptogen clinically revered for lowering cortisol levels, calming the nervous system, enhancing resilience to stress, and promoting physical recovery. 60 capsules.",
-        "weight": "60 Capsules",
-        "servings": "30",
-        "ingredients": "Withania Somnifera Root Extract, Vegetable Cellulose Capsule, Rice Flour.",
-        "usage_instructions": "Take 1-2 capsules daily with food. Can be taken morning or evening.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Botanical",
-            "value": "Withania Somnifera Root Extract"
-          },
-          {
-            "name": "Form",
-            "value": "60 Capsules / Kapslar"
-          },
-          {
-            "name": "Servings",
-            "value": "30 Servings"
-          },
-          {
-            "name": "Function",
-            "value": "Adaptogen, Cortisol Balance & Recovery"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "ASHWAGANDHA.png"
-      },
-      {
-        "name": "GABA + L-Theanine",
-        "short_description": "Dual Amino Acid Formula for Deep Relaxation & Calm Focus • 60 Capsules • 30 Servings",
-        "description": "A synergistic calming nootropic blend of Gamma-Aminobutyric Acid (GABA) and L-Theanine. Supports inhibitory neurotransmitter pathways to quiet mental chatter, promote alpha brainwave state, and improve sleep onset and depth. 60 capsules.",
-        "weight": "60 Capsules",
-        "servings": "30",
-        "ingredients": "Gamma-Aminobutyric Acid (GABA), L-Theanine, Vegetable Cellulose Capsule, Magnesium Stearate.",
-        "usage_instructions": "Take 1-2 capsules 30-60 minutes before bedtime, or during the day for calm focus.",
-        "is_featured": 0,
-        "specs": [
-          {
-            "name": "Formula",
-            "value": "Dual Amino Acid Formula (GABA + L-Theanine)"
-          },
-          {
-            "name": "Form",
-            "value": "60 Capsules / Kapslar"
-          },
-          {
-            "name": "Servings",
-            "value": "30 Servings"
-          },
-          {
-            "name": "Support",
-            "value": "Relaxation, Calm Mental Clarity & Sleep Quality"
-          },
-          {
-            "name": "Quality",
-            "value": "100% Premium"
-          }
-        ],
-        "image": "GABA_L-THEANINE.png"
-      }
+    name: 'Vitamins & Minerals',
+    description: 'Daily vitamins, minerals, and wellness formulas.',
+    sort_order: 70,
+    files: [
+      'IN_D3_K2_145x54.txt', 'C_VITAMIN_180x71.txt', 'B_Complex_150x71.txt',
+      'MULTIWELL_180x71.txt', 'MAGNESIUMX4_150x71.txt', 'ZMA_200x70.txt',
+      'ASHWAGANDHA_150x71.txt', 'CLA_200x70.txt', 'TESTOPRO_200x70.txt'
     ]
   }
 ];
 
-// ============================================================
-// SEED FUNCTION
-// ============================================================
+function isSwedishLine(line) {
+  return /^(SE\s*:|SVENSKA\b)/i.test(line)
+    || /\b(Kosttillskott|Proteinpulver|Ingredienser|Användning|Rekommenderad|kapslar|tabletter|skopor|mjölk|träning|innehåller|sötningsmedel|dagliga|bör inte|Pulver för|bidrar|Näringsvärde|varav)\b/i.test(line);
+}
+
+function looksEnglish(line) {
+  if (isSwedishLine(line)) return false;
+  return /\b(the|and|with|for|from|daily|serving|water|milk|exercise|contains|should|recommended|mix|take|powder|supplement|directions|how to|contributes|function|beneficial|obtained|intake|flavour|flavor|sweeteners|capsules|tablets|softgels)\b/i.test(line);
+}
+
+function classifyLines(lines) {
+  let mode = 'en';
+  const en = [];
+  const sv = [];
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (/^(EN\s*:|ENGLISH)\b/i.test(trimmed)) mode = 'en';
+    else if (/^(SE\s*:|SVENSKA)\b/i.test(trimmed)) mode = 'sv';
+    else if (isSwedishLine(trimmed)) mode = 'sv';
+    else if (looksEnglish(trimmed)) mode = 'en';
+
+    const cleaned = trimmed.replace(/^(EN\s*:|ENGLISH|SE\s*:|SVENSKA)\s*/i, '').trim();
+    if (!cleaned) continue;
+    (mode === 'sv' ? sv : en).push(cleaned);
+  }
+  return { en, sv };
+}
+
+function joinBilingual(enText, svText) {
+  const en = (enText || '').trim();
+  const sv = (svText || '').trim();
+  if (en && sv) return `${en}\n\nSvenska\n${sv}`;
+  return en || sv;
+}
+
+function splitSections(text) {
+  const sections = { header: [] };
+  let current = 'header';
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    const header = line.trim().match(/^(USAGE|NUTRITION|ACTIVE INGREDIENTS|INGREDIENTS \(EN\)|INGREDIENTS \(SE\))$/i);
+    if (header) {
+      const key = header[1].toUpperCase()
+        .replace('INGREDIENTS (EN)', 'INGREDIENTS_EN')
+        .replace('INGREDIENTS (SE)', 'INGREDIENTS_SE')
+        .replace('ACTIVE INGREDIENTS', 'ACTIVE');
+      current = key;
+      sections[current] = [];
+    } else {
+      if (!sections[current]) sections[current] = [];
+      sections[current].push(line);
+    }
+  }
+  return sections;
+}
+
+function parseSpecRows(lines) {
+  const rows = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^(Nutrient|Active)\b/i.test(line)) continue;
+    if (/^(Per serving|Per portion|NRV\b|DRI\b)/i.test(line)) continue;
+    if (/^(—|=|-)\s*=/.test(line) || /no established|not established|Nutrient Reference|dagligt referens/i.test(line)) continue;
+    if (isSwedishLine(line) && !/\s{2,}/.test(line)) continue;
+
+    const parts = line.split(/\s{2,}/).map(part => part.trim()).filter(Boolean);
+    if (parts.length < 2) {
+      if (rows.length && parts[0] && parts[0].length < 40) {
+        rows[rows.length - 1].value += ` (${parts[0]})`;
+      }
+      continue;
+    }
+
+    let name = parts[0].replace(/\s+/g, ' ').trim();
+    const valueParts = parts.slice(1);
+    const doseInName = name.match(/^(.*\D)\s+(\d[\d\s.,]*\s*(?:mg|µg|mcg|g|IU))$/i);
+    if (doseInName && valueParts.length) {
+      name = doseInName[1].trim();
+      valueParts.unshift(doseInName[2].replace(/\s+/g, ' ').trim());
+    }
+    const value = valueParts.join(' · ');
+    if (!name || !value) continue;
+    rows.push({ name, value });
+  }
+  return rows;
+}
+
+function parseProductFile(filename) {
+  const fullPath = path.join(sourceDir, filename);
+  const sections = splitSections(fs.readFileSync(fullPath, 'utf8'));
+  const header = sections.header.map(line => line.trim()).filter(Boolean);
+
+  let flavor = '';
+  const taglines = [];
+  let baseName = header[0] || filename.replace(/\.txt$/i, '');
+  header.forEach((line, index) => {
+    const flavorMatch = line.match(/^Flavour:\s*(.+)$/i);
+    if (flavorMatch) {
+      flavor = flavorMatch[1].trim();
+      return;
+    }
+    if (index === 0) return;
+    taglines.push(line);
+  });
+
+  const usage = classifyLines(sections.USAGE || []);
+  const enDirection = /^(Recommended|Directions|How to take|Mix |Take |One serving|Contains caffeine|Not recommended|\*)/i;
+  const svDirection = /^(Användning|Rekommenderad|Hur |Blanda |Intag|\*)/i;
+  const enStory = usage.en.filter(line => !enDirection.test(line));
+  const enDirections = usage.en.filter(line => enDirection.test(line));
+  const svStory = usage.sv.filter(line => !svDirection.test(line));
+  const svDirections = usage.sv.filter(line => svDirection.test(line));
+  const description = joinBilingual(
+    [...taglines, ...(enStory.length ? enStory : usage.en)].join('\n\n'),
+    (svStory.length ? svStory : usage.sv).join('\n\n')
+  );
+  const shortSource = taglines.join(' • ') || enStory[0] || usage.en[0] || baseName;
+  const shortDescription = shortSource.length > 180 ? `${shortSource.slice(0, 177)}...` : shortSource;
+
+  const name = flavor && !baseName.toLowerCase().includes(flavor.toLowerCase())
+    ? `${baseName} ${flavor}`
+    : baseName;
+
+  const ingredients = joinBilingual(
+    (sections.INGREDIENTS_EN || []).map(line => line.trim()).filter(Boolean).join('\n'),
+    (sections.INGREDIENTS_SE || []).map(line => line.trim()).filter(Boolean).join('\n')
+  );
+  const specs = [
+    ...parseSpecRows(sections.NUTRITION || []),
+    ...parseSpecRows(sections.ACTIVE || [])
+  ];
+
+  const packMatch = taglines.join(' ').match(/(\d+)\s*(capsules|softgels|tablets)/i);
+  const weight = packMatch ? `${packMatch[1]} ${packMatch[2].toLowerCase()}` : '';
+  let servings = '';
+  if (packMatch) {
+    const doseMatch = usage.en.join(' ').match(/(?:Recommended daily dose:\s*)?(\d+)\s*(?:capsules?|tablets?|softgels?)/i);
+    const dose = doseMatch ? parseInt(doseMatch[1], 10) : 0;
+    const pack = parseInt(packMatch[1], 10);
+    if (dose > 0 && pack % dose === 0) servings = String(pack / dose);
+  }
+
+  return {
+    name,
+    flavor,
+    short_description: shortDescription,
+    description,
+    usage_instructions: joinBilingual(
+      (enDirections.length ? enDirections : usage.en).join('\n\n'),
+      (svDirections.length ? svDirections : usage.sv).join('\n\n')
+    ),
+    ingredients,
+    specs,
+    weight,
+    servings
+  };
+}
+
+function resolveSourceName(file) {
+  const match = fs.readdirSync(sourceDir).find(entry => entry.toLowerCase() === file.toLowerCase());
+  return match || file;
+}
+
+function imageFilesFor(txtFilename) {
+  const unique = [];
+  const seen = new Set();
+  for (const file of (IMAGE_MAP[txtFilename] || []).map(resolveSourceName)) {
+    const sourcePath = path.join(sourceDir, file);
+    if (!fs.existsSync(sourcePath)) continue;
+    const hash = fileHash(sourcePath);
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    unique.push(file);
+  }
+  return unique;
+}
+
+function clearCatalog(db) {
+  const oldImages = db.prepare('SELECT image_path FROM product_images').all();
+  const oldCatImages = db.prepare('SELECT image FROM categories WHERE image IS NOT NULL').all();
+  [...oldImages, ...oldCatImages].forEach(row => {
+    const imagePath = row.image_path || row.image;
+    if (!imagePath || !imagePath.startsWith('/uploads/')) return;
+    const filePath = path.join(__dirname, imagePath);
+    if (fs.existsSync(filePath)) {
+      try { fs.unlinkSync(filePath); } catch (e) {}
+    }
+  });
+
+  db.exec('DELETE FROM product_images;');
+  db.exec('DELETE FROM product_specs;');
+  db.exec('DELETE FROM product_flavors;');
+  db.exec('DELETE FROM products;');
+  db.exec('DELETE FROM categories;');
+  try {
+    db.exec("DELETE FROM sqlite_sequence WHERE name IN ('products','categories','product_images','product_specs','product_flavors');");
+  } catch (e) {}
+}
 
 async function seedInitialData(db) {
   const forceReseed = process.argv.includes('--reseed');
   const existingCount = db.prepare('SELECT COUNT(*) as count FROM categories').get().count;
-  if (existingCount > 0 && !forceReseed) {
+  const catalogRow = db.prepare('SELECT value FROM site_settings WHERE key = ?').get('catalog_source');
+  const catalogCurrent = catalogRow && catalogRow.value === CATALOG_SOURCE;
+
+  if (existingCount > 0 && catalogCurrent && !forceReseed) {
     console.log(`  ✓ Database already initialized (${existingCount} categories present).`);
     return;
   }
-  if (existingCount > 0 && forceReseed) {
-    console.log(`ℹ Force re-seeding database (--reseed specified)...`);
 
-    // Clean up old upload files
-    const oldImages = db.prepare('SELECT image_path FROM product_images').all();
-    oldImages.forEach(img => {
-      if (img.image_path) {
-        const filePath = path.join(__dirname, img.image_path);
-        if (fs.existsSync(filePath)) {
-          try { fs.unlinkSync(filePath); } catch (e) {}
-        }
-      }
-    });
-    const oldCatImages = db.prepare('SELECT image FROM categories WHERE image IS NOT NULL').all();
-    oldCatImages.forEach(cat => {
-      if (cat.image) {
-        const filePath = path.join(__dirname, cat.image);
-        if (fs.existsSync(filePath)) {
-          try { fs.unlinkSync(filePath); } catch (e) {}
-        }
-      }
-    });
+  if (existingCount > 0) {
+    console.log('ℹ Replacing the current product catalog with productsDetails...');
+    clearCatalog(db);
+    console.log('  ✓ Old products removed');
+  }
 
-    // Delete all existing data
-    db.exec('DELETE FROM product_images;');
-    db.exec('DELETE FROM product_specs;');
-    db.exec('DELETE FROM product_flavors;');
-    db.exec('DELETE FROM products;');
-    db.exec('DELETE FROM categories;');
-    console.log('  ✓ Old data cleared');
+  const assigned = new Set(CATEGORIES.flatMap(category => category.files));
+  const txtFiles = fs.readdirSync(sourceDir).filter(file => file.toLowerCase().endsWith('.txt'));
+  const unassigned = txtFiles.filter(file => !assigned.has(file));
+  if (unassigned.length) {
+    throw new Error(`Product text files are not assigned to a category: ${unassigned.join(', ')}`);
   }
 
   console.log('');
-  console.log('🏝️  Seeding Island Nutrition product catalog...');
+  console.log('🏝️  Seeding Island Nutrition catalog from productsDetails...');
   console.log('━'.repeat(55));
 
   let totalProducts = 0;
   let totalImages = 0;
+  const usedImages = new Set();
 
-  for (const entry of catalog) {
-    const cat = entry.category;
-    const catSlug = slugify(cat.name);
-
-    console.log(`\n📦 Category: ${cat.name}`);
-
-    // Generate category thumbnail
-    const catImage = await generateCategoryThumbnail(cat.thumbnailSource, catSlug);
-
-    // Insert category
+  for (const category of CATEGORIES) {
+    console.log(`\n📦 Category: ${category.name}`);
     const catResult = db.prepare(`
       INSERT INTO categories (name, slug, image, description, sort_order)
       VALUES (?, ?, ?, ?, ?)
-    `).run(cat.name, catSlug, catImage, cat.description, cat.sort_order);
+    `).run(category.name, slugify(category.name), null, category.description, category.sort_order);
     const categoryId = catResult.lastInsertRowid;
+    let categoryImage = null;
 
-    // Insert products
-    for (let pi = 0; pi < entry.products.length; pi++) {
-      const p = entry.products[pi];
-      const prodSlug = slugify(p.name);
-
+    category.files.forEach((filename, index) => {
+      const product = parseProductFile(filename);
+      const prodSlug = slugify(product.name);
       const prodResult = db.prepare(`
         INSERT INTO products (
           name, slug, category_id, description, short_description,
-          weight, servings, ingredients, usage_instructions, sort_order, is_featured, is_new, badge_text, badge_color
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          weight, servings, ingredients, usage_instructions, sort_order, is_featured, is_hero, is_new, badge_text, badge_color
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        p.name, prodSlug, categoryId, p.description, p.short_description,
-        p.weight || '', p.servings || '', p.ingredients || '', p.usage_instructions || '',
-        (cat.sort_order + pi), p.is_featured || 0, p.is_new ? 1 : 0, p.badge_text || null, p.badge_color || null
+        product.name, prodSlug, categoryId, product.description, product.short_description,
+        product.weight, product.servings, product.ingredients, product.usage_instructions,
+        category.sort_order + index, FEATURED_FILES.has(filename) ? 1 : 0, FEATURED_FILES.has(filename) ? 1 : 0, 0, null, null
       );
-
       const productId = prodResult.lastInsertRowid;
       totalProducts++;
 
-      // Process images: either from flavors or single product image
       const insertImage = db.prepare(`
         INSERT INTO product_images (product_id, image_path, is_primary, sort_order)
         VALUES (?, ?, ?, ?)
       `);
+      imageFilesFor(filename).forEach((imageFile, imageIndex) => {
+        usedImages.add(imageFile);
+        const imageSlug = imageIndex === 0 ? prodSlug : `${prodSlug}-${imageIndex + 1}`;
+        const imagePath = copyOriginalImage(imageFile, imageSlug);
+        if (!imagePath) return;
+        insertImage.run(productId, imagePath, imageIndex === 0 ? 1 : 0, imageIndex);
+        totalImages++;
+        if (!categoryImage) categoryImage = imagePath;
+      });
 
-      if (p.flavors && p.flavors.length > 0) {
-        for (let fi = 0; fi < p.flavors.length; fi++) {
-          const flavor = p.flavors[fi];
-          const imagePath = await processProductImage(flavor.image);
-          if (imagePath) {
-            insertImage.run(productId, imagePath, fi === 0 ? 1 : 0, fi);
-            totalImages++;
-          }
-        }
-      } else if (p.image) {
-        const imagePath = await processProductImage(p.image);
+      if (LEGACY_IMAGES[filename]) {
+        const imagePath = copyLegacyImage(LEGACY_IMAGES[filename]);
         if (imagePath) {
           insertImage.run(productId, imagePath, 1, 0);
           totalImages++;
+          if (!categoryImage) categoryImage = imagePath;
         }
       }
 
-      // Insert specs
-      if (p.specs) {
+      if (product.specs.length) {
         const insertSpec = db.prepare(`
           INSERT INTO product_specs (product_id, spec_name, spec_value, sort_order)
           VALUES (?, ?, ?, ?)
         `);
-        p.specs.forEach((spec, idx) => {
-          insertSpec.run(productId, spec.name, spec.value, idx);
+        product.specs.forEach((spec, specIndex) => {
+          insertSpec.run(productId, spec.name, spec.value, specIndex);
         });
       }
 
-      // Insert flavors (only for products that actually have flavors)
-      if (p.flavors && p.flavors.length > 0) {
-        const insertFlavor = db.prepare(`
+      if (product.flavor) {
+        const color = FLAVOR_COLORS[product.flavor.toLowerCase()] || '#10b981';
+        db.prepare(`
           INSERT INTO product_flavors (product_id, flavor_name, color_code)
           VALUES (?, ?, ?)
-        `);
-        p.flavors.forEach(flavor => {
-          insertFlavor.run(productId, flavor.name, flavor.color);
-        });
+        `).run(productId, product.flavor, color);
       }
+
+      console.log(`  • ${product.name}${product.flavor ? '' : ''} — ${product.specs.length} specs`);
+    });
+
+    if (categoryImage) {
+      db.prepare('UPDATE categories SET image = ? WHERE id = ?').run(categoryImage, categoryId);
     }
   }
 
+  const unusedPhotos = fs.readdirSync(sourceDir)
+    .filter(file => file.toLowerCase().endsWith('.png') && !usedImages.has(file));
+  if (unusedPhotos.length) {
+    console.log(`\n⚠ Photos not attached (duplicate or unmapped): ${unusedPhotos.join(', ')}`);
+  }
+
+  db.prepare(`
+    INSERT INTO site_settings (key, value) VALUES ('catalog_source', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(CATALOG_SOURCE);
+
   console.log('');
   console.log('━'.repeat(55));
-  console.log(`✅ Seeded ${catalog.length} categories, ${totalProducts} products, ${totalImages} optimized images!`);
+  console.log(`✅ Seeded ${CATEGORIES.length} categories, ${totalProducts} products, ${totalImages} original photos.`);
   console.log('');
 }
 
-module.exports = { seedInitialData };
+function refreshProductCopy(db) {
+  const files = CATEGORIES.flatMap(category => category.files);
+  const update = db.prepare(`
+    UPDATE products
+    SET description = ?, short_description = ?, ingredients = ?, usage_instructions = ?
+    WHERE slug = ?
+  `);
+  const deleteSpecs = db.prepare('DELETE FROM product_specs WHERE product_id = ?');
+  const insertSpec = db.prepare(`
+    INSERT INTO product_specs (product_id, spec_name, spec_value, sort_order)
+    VALUES (?, ?, ?, ?)
+  `);
+
+  let updated = 0;
+  for (const filename of files) {
+    const product = parseProductFile(filename);
+    const slug = slugify(product.name);
+    const row = db.prepare('SELECT id FROM products WHERE slug = ?').get(slug);
+    if (!row) {
+      console.log('missing', slug);
+      continue;
+    }
+    update.run(product.description, product.short_description, product.ingredients, product.usage_instructions, slug);
+    deleteSpecs.run(row.id);
+    product.specs.forEach((spec, index) => insertSpec.run(row.id, spec.name, spec.value, index));
+    updated++;
+  }
+  console.log(`Refreshed Swedish and English copy for ${updated} products`);
+}
+
+module.exports = { seedInitialData, parseProductFile, refreshProductCopy };

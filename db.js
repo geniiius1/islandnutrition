@@ -18,10 +18,21 @@ async function createDatabase() {
   }
   const rawDb = new SQL.Database(buffer);
 
+  let inTransaction = false;
+
   function saveToDisk() {
+    if (inTransaction) return;
     try {
-      const data = rawDb.export();
-      fs.writeFileSync(dbFile, Buffer.from(data));
+      const data = Buffer.from(rawDb.export());
+      const tmpFile = dbFile + '.tmp';
+      try {
+        fs.writeFileSync(tmpFile, data);
+        fs.renameSync(tmpFile, dbFile);
+      } catch (renameErr) {
+        // Fallback if Windows antivirus temporarily locks rename target
+        fs.writeFileSync(dbFile, data);
+        try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch (_) {}
+      }
     } catch (err) {
       console.error('Error saving database to disk:', err);
     }
@@ -79,13 +90,19 @@ async function createDatabase() {
     },
     transaction(fn) {
       return (...args) => {
+        if (inTransaction) {
+          return fn(...args);
+        }
+        inTransaction = true;
         rawDb.exec('BEGIN TRANSACTION;');
         try {
           const result = fn(...args);
           rawDb.exec('COMMIT;');
+          inTransaction = false;
           saveToDisk();
           return result;
         } catch (err) {
+          inTransaction = false;
           try {
             rawDb.exec('ROLLBACK;');
           } catch (e) {}

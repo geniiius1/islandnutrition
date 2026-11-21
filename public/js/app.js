@@ -2,12 +2,31 @@
    ISLAND NUTRITION - FRONTEND JAVASCRIPT
    ============================================================ */
 
+// ===== SECURITY & FORMATTING HELPERS =====
+function escHTML(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHexColor(val, fallback = '#10b981') {
+  if (!val || typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/.test(trimmed) ? trimmed : fallback;
+}
+
 // ===== THEME CONTROLLER =====
 const THEME_STORAGE_KEY = 'in_theme';
 
 function getCurrentTheme() {
-  const stored = localStorage.getItem(THEME_STORAGE_KEY);
-  if (stored === 'light' || stored === 'dark') return stored;
+  try {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === 'light' || stored === 'dark') return stored;
+  } catch (e) {}
   return 'dark';
 }
 
@@ -80,11 +99,12 @@ try {
   applyTheme(getCurrentTheme(), false);
 } catch (e) {}
 
-// ===== NAVBAR =====
+// ===== INITIALIZE COMMON UI =====
 document.addEventListener('DOMContentLoaded', () => {
   initTheme();
   initNavbar();
   initNavSearch();
+  initSiteSettings();
   initScrollAnimations();
   initBackToTop();
 });
@@ -115,9 +135,11 @@ function initNavbar() {
 
   // Mobile toggle
   if (navToggle && navLinks) {
+    navToggle.setAttribute('aria-expanded', 'false');
     const toggleMenu = (open) => {
       const isOpen = open !== undefined ? open : !navLinks.classList.contains('open');
       navToggle.classList.toggle('active', isOpen);
+      navToggle.setAttribute('aria-expanded', String(isOpen));
       navLinks.classList.toggle('open', isOpen);
       document.body.style.overflow = isOpen ? 'hidden' : '';
       document.body.classList.toggle('menu-open', isOpen);
@@ -167,7 +189,50 @@ function initNavbar() {
   });
 }
 
-// ===== GLOBAL NAV SEARCH & MODAL =====
+// ===== DYNAMIC SITE SETTINGS (Footer & Contact Wiring) =====
+async function initSiteSettings() {
+  try {
+    const settings = await api('/api/settings');
+    if (!settings || typeof settings !== 'object') return;
+
+    if (settings.site_description) {
+      document.querySelectorAll('.footer-brand p').forEach(el => {
+        el.textContent = settings.site_description;
+      });
+    }
+
+    const email = (settings.contact_email && settings.contact_email !== 'info@islandnutrition.com')
+      ? settings.contact_email.trim()
+      : 'info@island-nutrition.co';
+    const phone = (settings.contact_phone && settings.contact_phone !== '+1 (555) 123-4567')
+      ? settings.contact_phone.trim()
+      : '';
+
+    const isValidSocialUrl = (u) => u && u !== '#' && /^https?:\/\//i.test(u.trim());
+
+    document.querySelectorAll('.footer-col ul').forEach(ul => {
+      const items = [];
+      if (isValidSocialUrl(settings.instagram)) {
+        items.push(`<li><a href="${escHTML(settings.instagram.trim())}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-instagram" style="margin-right:6px;"></i>Instagram</a></li>`);
+      }
+      if (isValidSocialUrl(settings.facebook)) {
+        items.push(`<li><a href="${escHTML(settings.facebook.trim())}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-facebook" style="margin-right:6px;"></i>Facebook</a></li>`);
+      }
+      if (isValidSocialUrl(settings.twitter)) {
+        items.push(`<li><a href="${escHTML(settings.twitter.trim())}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-x-twitter" style="margin-right:6px;"></i>X / Twitter</a></li>`);
+      }
+      if (email) {
+        items.push(`<li><a href="mailto:${escHTML(email)}">${escHTML(email)}</a></li>`);
+      }
+      if (phone) {
+        items.push(`<li><a href="tel:${escHTML(phone.replace(/\s+/g, ''))}">${escHTML(phone)}</a></li>`);
+      }
+      items.push(`<li><a href="/contact.html">Wholesale &amp; Inquiries</a></li>`);
+      ul.innerHTML = items.join('');
+    });
+  } catch (e) {}
+}
+
 // ===== GLOBAL NAV SEARCH & SPOTLIGHT (ULTRA-CLEAN & LIGHTNING FAST) =====
 let searchCatalog = [];
 let searchCatalogLoaded = false;
@@ -196,9 +261,9 @@ function initNavSearch() {
       <div class="search-modal" role="dialog" aria-modal="true" aria-label="Search Supplements">
         <div class="search-modal-header">
           <i class="fa-solid fa-magnifying-glass search-modal-icon"></i>
-          <input type="text" class="search-modal-input" id="nav-search-input" placeholder="Search supplements, categories, flavors..." autocomplete="off" spellcheck="false">
+          <input type="text" class="search-modal-input" id="nav-search-input" aria-label="Search supplements, categories, or flavors" placeholder="Search supplements, categories, flavors..." autocomplete="off" spellcheck="false">
           <button type="button" class="search-modal-clear" id="nav-search-clear" aria-label="Clear query" style="display:none;"><i class="fa-solid fa-xmark"></i></button>
-          <kbd class="search-kbd" id="nav-search-close" title="Close">ESC</kbd>
+          <button type="button" class="search-kbd" id="nav-search-close" aria-label="Close search" title="Close (Esc)">ESC</button>
         </div>
         <div class="search-modal-body" id="nav-search-results"></div>
         <div class="search-modal-footer">
@@ -230,7 +295,7 @@ function initNavSearch() {
     let html = `
       <div class="search-section-header">Categories</div>
       <div class="search-tags-row">
-        ${popularTags.map(t => `<button type="button" class="search-tag" data-search="${t}">${t}</button>`).join('')}
+        ${popularTags.map(t => `<button type="button" class="search-tag" data-search="${escHTML(t)}">${escHTML(t)}</button>`).join('')}
       </div>
     `;
 
@@ -243,19 +308,24 @@ function initNavSearch() {
   }
 
   function renderProductRow(p) {
-    const img = p.primary_image ? `${p.primary_image}?v=4.0` : '/assets/images/island-logo-white.png';
+    const img = p.primary_image ? `${escHTML(p.primary_image)}?v=4.3` : '/assets/images/island-logo-white.png';
     const spec = p.flavor_name ? `${p.flavor_name} • ${p.weight || ''}` : (p.weight || '');
-    const flavorParam = p.flavor_index !== undefined ? `&flavor=${p.flavor_index}` : '';
+    const flavorParam = (p.is_flavor_variant && p.flavor_index !== undefined)
+      ? `&flavor=${encodeURIComponent(p.flavor_index)}`
+      : '';
+    const safeDotColor = sanitizeHexColor(p.flavor_color, '#10b981');
     return `
-      <a href="/product.html?id=${p.id}${flavorParam}" class="search-result-row" data-id="${p.id}">
+      <a href="/product.html?id=${encodeURIComponent(p.id)}${flavorParam}" class="search-result-row" data-id="${escHTML(p.id)}">
         <div class="search-row-thumb">
-          <img src="${img}" alt="${p.name}" loading="lazy">
+          <img src="${img}" alt="${escHTML(p.name)}" loading="lazy">
         </div>
         <div class="search-row-info">
-          <div class="search-row-title">${p.name}${p.flavor_name ? ` <span class="search-row-flavor" style="color:${p.flavor_color || 'var(--accent-primary)'};">— ${p.flavor_name}</span>` : ''}</div>
+          <div class="search-row-title">
+            ${escHTML(p.name)}${p.flavor_name ? ` <span class="search-row-flavor"><span class="search-flavor-dot" style="background:${safeDotColor};"></span>${escHTML(p.flavor_name)}</span>` : ''}
+          </div>
           <div class="search-row-meta">
-            <span class="search-row-badge">${p.category_name || 'Supplement'}</span>
-            ${spec ? `<span>${spec}</span>` : ''}
+            <span class="search-row-badge">${escHTML(p.category_name || 'Supplement')}</span>
+            ${spec ? `<span>${escHTML(spec)}</span>` : ''}
           </div>
         </div>
         <i class="fa-solid fa-arrow-right search-row-arrow"></i>
@@ -346,27 +416,25 @@ function initNavSearch() {
 
     if (viewAllLink) viewAllLink.href = `/products.html?search=${encodeURIComponent(query.trim())}`;
 
-    // 0ms Filter
     const matches = searchCatalog.filter(p => {
       const name = (p.name || '').toLowerCase();
       const cat = (p.category_name || '').toLowerCase();
-      const flv = (p.flavor_names || '').toLowerCase();
+      const flv = (p.flavor_name || p.flavor_names || '').toLowerCase();
       const desc = (p.description || '').toLowerCase();
       return name.includes(q) || cat.includes(q) || flv.includes(q) || desc.includes(q);
     });
 
     if (matches.length === 0) {
-      const safeQuery = query.replace(/[&<>"']/g, '');
       resultsContainer.innerHTML = `
         <div class="search-empty-state">
-          No products found for "<strong>${safeQuery}</strong>"
+          No products found for "<strong>${escHTML(query.trim())}</strong>"
         </div>
       `;
       return;
     }
 
     resultsContainer.innerHTML = `
-      <div class="search-section-header">${matches.length} Results</div>
+      <div class="search-section-header">${matches.length} Result${matches.length === 1 ? '' : 's'}</div>
       ${matches.slice(0, 7).map(p => renderProductRow(p)).join('')}
     `;
   }
@@ -428,7 +496,7 @@ function initScrollAnimations() {
       entries.forEach(entry => {
         if (entry.isIntersecting) {
           entry.target.classList.add('animated');
-          obs.unobserve(entry.target); // Unobserve once animated - saves CPU and battery on mobile
+          obs.unobserve(entry.target);
         }
       });
     }, { threshold: 0.08, rootMargin: '0px 0px -30px 0px' });
@@ -478,28 +546,49 @@ function formatServings(servings) {
   return `${s} Servings`;
 }
 
-// ===== API HELPER (High-Performance In-Memory + SessionStorage Cache) =====
+// ===== API HELPER (In-Memory + SessionStorage Cache with Instant Admin Cache-Bust) =====
 const _apiCache = new Map();
 const SESSION_CACHE_PREFIX = 'in_cache_';
 const SESSION_CACHE_TTL = 120000; // 2 minutes
 
+function getCacheBustTs() {
+  try {
+    return parseInt(localStorage.getItem('in_cache_bust') || '0', 10) || 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+window.addEventListener('storage', (e) => {
+  if (e.key === 'in_cache_bust') {
+    _apiCache.clear();
+    searchCatalogLoaded = false;
+  }
+});
+
 async function api(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
+  const bustTs = getCacheBustTs();
 
   if (method === 'GET') {
     // 1. Check in-memory Map
     if (_apiCache.has(url)) {
-      return _apiCache.get(url);
+      const mem = _apiCache.get(url);
+      if (mem && mem.ts > bustTs && Date.now() - mem.ts < SESSION_CACHE_TTL) {
+        return mem.data;
+      }
+      _apiCache.delete(url);
     }
     // 2. Check sessionStorage (cross-page navigation)
     try {
       const stored = sessionStorage.getItem(SESSION_CACHE_PREFIX + url);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Date.now() - parsed.ts < SESSION_CACHE_TTL) {
-          _apiCache.set(url, parsed.data);
+        if (parsed && parsed.ts > bustTs && Date.now() - parsed.ts < SESSION_CACHE_TTL) {
+          _apiCache.set(url, parsed);
           return parsed.data;
         }
+        sessionStorage.removeItem(SESSION_CACHE_PREFIX + url);
       }
     } catch (e) {}
   }
@@ -512,9 +601,10 @@ async function api(url, options = {}) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Request failed');
     if (method === 'GET') {
-      _apiCache.set(url, data);
+      const entry = { ts: Date.now(), data };
+      _apiCache.set(url, entry);
       try {
-        sessionStorage.setItem(SESSION_CACHE_PREFIX + url, JSON.stringify({ ts: Date.now(), data }));
+        sessionStorage.setItem(SESSION_CACHE_PREFIX + url, JSON.stringify(entry));
       } catch (e) {}
     }
     return data;
@@ -525,30 +615,46 @@ async function api(url, options = {}) {
 }
 
 // ===== TOAST =====
+let _toastTimer = null;
 function showToast(message, type = 'success') {
   let toast = document.querySelector('.toast');
   if (!toast) {
     toast = document.createElement('div');
     toast.className = 'toast';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
     document.body.appendChild(toast);
   }
+  if (_toastTimer) clearTimeout(_toastTimer);
   toast.textContent = message;
   toast.className = `toast ${type}`;
   requestAnimationFrame(() => toast.classList.add('show'));
-  setTimeout(() => toast.classList.remove('show'), 3000);
+  _toastTimer = setTimeout(() => toast.classList.remove('show'), 3600);
 }
 
 // Helper: Detect heavy mass gainers / high-capacity buckets (4000g, 4kg, >=3000g, Mass Gainers)
+function clampImageScale(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  const unit = n > 3 ? n / 100 : n;
+  return Math.min(1.6, Math.max(0.6, Math.round(unit * 100) / 100));
+}
+
+function imageScaleForPath(images, imagePath, fallback) {
+  const list = Array.isArray(images) ? images : [];
+  const match = imagePath ? list.find(img => img.image_path === imagePath) : null;
+  return clampImageScale(match && match.display_scale != null ? match.display_scale : fallback);
+}
+
 function isHeavyProduct(product) {
   if (!product) return false;
-  // If it's capsules/tablets/softgels, it's not a heavy mass gainer
   if (/capsule|tablet|softgel|caps|pill/i.test(product.weight || '')) return false;
   const weightStr = String(product.weight || '').toLowerCase();
-  const weightMatch = weightStr.match(/(\d+(?:\.\d+)?)\s*(g|kg)?/);
+  const weightMatch = weightStr.match(/(\d+(?:\.\d+)?)\s*(g|kg)\b/i);
   if (weightMatch) {
     const val = parseFloat(weightMatch[1]);
-    const unit = weightMatch[2] || 'g';
-    const grams = unit === 'kg' ? val * 1000 : (unit === 'g' ? val : 0);
+    const unit = weightMatch[2].toLowerCase();
+    const grams = unit === 'kg' ? val * 1000 : val;
     if (grams >= 3000) return true;
   }
   const nameStr = String(product.name || '').toLowerCase();
@@ -559,7 +665,7 @@ function isHeavyProduct(product) {
   return false;
 }
 
-// ===== FLAVOR EXPANDER (Professional Multi-Flavor Product Architecture) =====
+// ===== FLAVOR EXPANDER (Supports both Separate Per-Flavor Pages & Multi-Flavor Products) =====
 function expandProductsByFlavors(products) {
   if (!Array.isArray(products)) return [];
   const expanded = [];
@@ -577,6 +683,7 @@ function expandProductsByFlavors(products) {
           flavor_name: f.flavor_name,
           flavor_color: f.color_code || '#ffffff',
           primary_image: flavorImage,
+          image_scale: imageScaleForPath(images, flavorImage, images[idx] && images[idx].display_scale),
           display_name: p.name,
           display_flavor: f.flavor_name,
           all_flavors: flavors,
@@ -585,13 +692,14 @@ function expandProductsByFlavors(products) {
         });
       });
     } else if (flavors.length === 1) {
-      const flavorImage = flavors[0].image_path || (images[0] && images[0].image_path) || p.primary_image;
+      const flavorImage = p.primary_image || flavors[0].image_path || (images[0] && images[0].image_path);
       expanded.push({
         ...p,
         flavor_index: 0,
         flavor_name: flavors[0].flavor_name,
         flavor_color: flavors[0].color_code || '#ffffff',
         primary_image: flavorImage,
+        image_scale: imageScaleForPath(images, flavorImage),
         display_name: p.name,
         display_flavor: flavors[0].flavor_name,
         all_flavors: flavors,
@@ -602,6 +710,7 @@ function expandProductsByFlavors(products) {
       expanded.push({
         ...p,
         display_name: p.name,
+        image_scale: imageScaleForPath(images, p.primary_image),
         all_flavors: [],
         is_flavor_variant: false,
         sibling_count: 0
@@ -612,9 +721,8 @@ function expandProductsByFlavors(products) {
   return expanded;
 }
 
-// ===== UNIFIED PRODUCT CARD GENERATOR (Dual-Sided Badges, Dynamic Popover, Max Image Size) =====
-function renderProductCardHtml(product, i = 0, options = {}) {
-  // Check if explicitly unflavoured product
+// ===== UNIFIED PRODUCT CARD GENERATOR =====
+function renderProductCardHtml(product, i = 0) {
   const isUnflavored = /unflavour/i.test(product.name) ||
     (product.flavor_name && /unflavour/i.test(product.flavor_name));
 
@@ -625,13 +733,16 @@ function renderProductCardHtml(product, i = 0, options = {}) {
   const badgeText = customBadgeText || (isNew ? 'NEW' : (product.is_featured ? 'Featured' : ''));
 
   if (badgeText) {
-    const badgeDotColor = product.badge_color || (isNew ? '#10b981' : '#ffffff');
-    const customStyle = product.badge_color ? `style="border-color:${product.badge_color}55; box-shadow:0 4px 14px ${product.badge_color}33;"` : '';
+    const safeBadgeColor = product.badge_color ? sanitizeHexColor(product.badge_color, null) : null;
+    const badgeDotColor = safeBadgeColor || (isNew ? '#10b981' : '#ffffff');
+    const customStyle = safeBadgeColor
+      ? `style="border-color:${safeBadgeColor}55; box-shadow:0 4px 14px ${safeBadgeColor}33;"`
+      : '';
 
     topRightBadgeHtml = `
       <span class="product-custom-badge" ${customStyle}>
         <span class="badge-dot" style="background:${badgeDotColor};"></span>
-        ${badgeText}
+        ${escHTML(badgeText)}
       </span>
     `;
   }
@@ -639,10 +750,11 @@ function renderProductCardHtml(product, i = 0, options = {}) {
   // 2. TOP-LEFT BADGE: Dedicated Flavor Badge representing THIS card's specific flavor
   let flavorBadgeHtml = '';
   if (product.flavor_name) {
+    const safeFlvColor = sanitizeHexColor(product.flavor_color, '#10b981');
     flavorBadgeHtml = `
       <span class="product-flavor-badge">
-        <span class="flavor-dot" style="background:${product.flavor_color || '#10b981'};"></span>
-        ${product.flavor_name}
+        <span class="flavor-dot" style="background:${safeFlvColor};"></span>
+        ${escHTML(product.flavor_name)}
       </span>
     `;
   } else if (isUnflavored) {
@@ -658,32 +770,35 @@ function renderProductCardHtml(product, i = 0, options = {}) {
   const giantCardClass = isHeavy ? ' product-card--giant' : '';
   const giantImgClass = isHeavy ? ' product-img--giant' : '';
   const cardName = product.display_name || product.name;
-  const flavorParam = product.flavor_index !== undefined ? `&flavor=${product.flavor_index}` : '';
+  const flavorParam = (product.is_flavor_variant && product.flavor_index !== undefined)
+    ? `&flavor=${encodeURIComponent(product.flavor_index)}`
+    : '';
   const animClass = `animate-on-scroll stagger-${(i % 12) + 1}`;
+  const altText = product.flavor_name ? `${cardName} - ${product.flavor_name}` : cardName;
 
   return `
-    <a href="/product.html?id=${product.id}${flavorParam}" class="product-card ${animClass}${giantCardClass}">
+    <a href="/product.html?id=${encodeURIComponent(product.id)}${flavorParam}" class="product-card ${animClass}${giantCardClass}">
       ${topRightBadgeHtml}
       ${flavorBadgeHtml}
       <div class="product-card-image">
         ${product.primary_image
-          ? `<img src="${product.primary_image}?v=4.0" alt="${cardName} - ${product.flavor_name || ''}" class="${giantImgClass}" loading="lazy">`
+          ? `<img src="${escHTML(product.primary_image)}?v=4.3" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
           : `<div class="no-image"><i class="fa-solid fa-box"></i></div>`
         }
       </div>
       <div class="product-card-info">
-        ${product.category_name ? `<div class="product-card-category">${product.category_name}</div>` : ''}
-        <div class="product-card-name">${cardName}</div>
+        ${product.category_name ? `<div class="product-card-category">${escHTML(product.category_name)}</div>` : ''}
+        <div class="product-card-name">${escHTML(cardName)}</div>
         <div class="product-card-meta">
-          ${product.weight ? `<span class="product-card-tag">${product.weight}</span>` : ''}
-          ${product.servings ? `<span class="product-card-tag">${formatServings(product.servings)}</span>` : ''}
+          ${product.weight ? `<span class="product-card-tag">${escHTML(product.weight)}</span>` : ''}
+          ${product.servings ? `<span class="product-card-tag">${escHTML(formatServings(product.servings))}</span>` : ''}
         </div>
       </div>
     </a>
   `;
 }
 
-// ===== ALL PRODUCTS PAGE (Consolidated Multi-Flavor Products & Category Filter Pills) =====
+// ===== ALL PRODUCTS PAGE (Catalog Grid & Category Filter Pills) =====
 async function loadProductsPage() {
   const grid = document.getElementById('products-grid');
   const filtersContainer = document.getElementById('category-filters');
@@ -695,15 +810,13 @@ async function loadProductsPage() {
 
   try {
     grid.innerHTML = '<div class="loading-spinner" style="grid-column:1/-1"><div class="spinner"></div></div>';
-    
-    // Fetch products and categories in parallel
+
     const [rawProducts, categories] = await Promise.all([
       api('/api/products'),
       api('/api/categories')
     ]);
     const products = expandProductsByFlavors(rawProducts);
 
-    // Initial state from URL parameters
     const params = new URLSearchParams(window.location.search);
     const initialCategory = params.get('category') || params.get('cat') || 'all';
     const initialSearch = params.get('search') || '';
@@ -727,10 +840,10 @@ async function loadProductsPage() {
       categories.forEach(cat => {
         const catProducts = products.filter(p => p.category_id === cat.id || p.category_slug === cat.slug);
         if (catProducts.length > 0) {
-          const isActive = (activeCategory == cat.id || activeCategory === cat.slug);
+          const isActive = (String(activeCategory) === String(cat.id) || activeCategory === cat.slug);
           pillsHtml.push(`
-            <button type="button" class="filter-pill ${isActive ? 'active' : ''}" data-category="${cat.id}" data-slug="${cat.slug || ''}">
-              ${cat.name}
+            <button type="button" class="filter-pill ${isActive ? 'active' : ''}" data-category="${escHTML(cat.id)}" data-slug="${escHTML(cat.slug || '')}">
+              ${escHTML(cat.name)}
             </button>
           `);
         }
@@ -738,7 +851,6 @@ async function loadProductsPage() {
 
       filtersContainer.innerHTML = pillsHtml.join('');
 
-      // Add click handlers for filter pills
       filtersContainer.querySelectorAll('.filter-pill').forEach(pill => {
         pill.addEventListener('click', () => {
           activeCategory = pill.getAttribute('data-category');
@@ -749,7 +861,6 @@ async function loadProductsPage() {
       });
     }
 
-    // Search bar listener with debounce
     if (searchInput) {
       let debounceTimer;
       searchInput.addEventListener('input', (e) => {
@@ -774,16 +885,13 @@ async function loadProductsPage() {
       });
     }
 
-    // Render Grid Function
     function renderFilteredGrid() {
       let filtered = products;
 
-      // 1. Filter by Category
       if (activeCategory !== 'all') {
-        filtered = filtered.filter(p => p.category_id == activeCategory || p.category_slug === activeCategory);
+        filtered = filtered.filter(p => String(p.category_id) === String(activeCategory) || p.category_slug === activeCategory);
       }
 
-      // 2. Filter by Search Query
       if (searchQuery.length > 0) {
         const q = searchQuery.toLowerCase();
         filtered = filtered.filter(p => {
@@ -797,14 +905,13 @@ async function loadProductsPage() {
         });
       }
 
-      // 3. Update Title
       if (titleEl) {
         if (searchQuery.length > 0) {
           titleEl.textContent = 'SEARCH RESULTS';
         } else if (activeCategory === 'all') {
           titleEl.textContent = 'ALL PRODUCTS';
         } else {
-          const selectedCat = categories.find(c => c.id == activeCategory || c.slug === activeCategory);
+          const selectedCat = categories.find(c => String(c.id) === String(activeCategory) || c.slug === activeCategory);
           titleEl.textContent = (selectedCat ? selectedCat.name : 'PRODUCTS').toUpperCase();
         }
       }
@@ -813,20 +920,19 @@ async function loadProductsPage() {
         if (searchQuery.length > 0) {
           subtitleEl.textContent = `Showing products matching "${searchQuery}"`;
         } else if (activeCategory !== 'all') {
-          const selectedCat = categories.find(c => c.id == activeCategory || c.slug === activeCategory);
+          const selectedCat = categories.find(c => String(c.id) === String(activeCategory) || c.slug === activeCategory);
           subtitleEl.textContent = selectedCat?.description || `Explore our quality ${selectedCat?.name || ''} collection`;
         } else {
-          subtitleEl.textContent = 'Explore our complete range of quality supplements';
+          subtitleEl.textContent = 'Explore our complete range of quality sports nutrition supplements';
         }
       }
 
-      // 4. Empty State
       if (filtered.length === 0) {
         grid.innerHTML = `
           <div class="empty-state" style="grid-column: 1/-1">
             <div class="empty-state-icon"><i class="fa-solid fa-magnifying-glass"></i></div>
             <h3>No Products Found</h3>
-            <p>No products match your current selection ${searchQuery ? `for "${searchQuery}"` : ''}.</p>
+            <p>No products match your current selection${searchQuery ? ` for "${escHTML(searchQuery)}"` : ''}.</p>
             <button type="button" class="btn btn-secondary mt-6" id="reset-catalog-btn">
               <i class="fa-solid fa-rotate-left" style="margin-right:6px;"></i> Show All Products
             </button>
@@ -847,58 +953,14 @@ async function loadProductsPage() {
         return;
       }
 
-      // 5. Render Unified Product Cards
       grid.innerHTML = filtered.map((product, i) => renderProductCardHtml(product, i)).join('');
-
       initScrollAnimations();
     }
 
-    // Initial render
     renderFilteredGrid();
-
   } catch (err) {
     console.error('Error loading products page:', err);
     grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><p>Failed to load products. Please try refreshing.</p></div>';
-  }
-}
-
-// ===== CATEGORIES PAGE =====
-async function loadCategories() {
-  const grid = document.getElementById('categories-grid');
-  if (!grid) return;
-
-  try {
-    grid.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
-    const categories = await api('/api/categories');
-
-    if (categories.length === 0) {
-      grid.innerHTML = `
-        <div class="empty-state" style="grid-column: 1/-1">
-          <div class="empty-state-icon"><i class="fa-solid fa-boxes-stacked"></i></div>
-          <h3>No Categories Yet</h3>
-          <p>Check back soon for our product lineup!</p>
-        </div>
-      `;
-      return;
-    }
-
-    grid.innerHTML = categories.map((cat, i) => `
-      <a href="/category.html?id=${cat.id}" class="category-card animate-on-scroll stagger-${(i % 10) + 1}">
-        <div class="category-card-image">
-          ${cat.preview_image || cat.image
-            ? `<img src="${cat.preview_image || cat.image}?v=2.1" alt="${cat.name}" loading="lazy">`
-            : `<div class="no-image"><i class="fa-solid fa-box"></i></div>`
-          }
-        </div>
-        <div class="category-card-info">
-          <div class="category-card-name">${cat.name}</div>
-        </div>
-      </a>
-    `).join('');
-
-    initScrollAnimations();
-  } catch (err) {
-    grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1"><p>Failed to load categories</p></div>';
   }
 }
 
@@ -910,7 +972,7 @@ async function loadCategoryProducts() {
   if (!grid) return;
 
   const params = new URLSearchParams(window.location.search);
-  const categoryId = params.get('id');
+  const categoryId = params.get('id') || params.get('slug');
   if (!categoryId) {
     window.location.href = '/products.html';
     return;
@@ -918,13 +980,14 @@ async function loadCategoryProducts() {
 
   try {
     grid.innerHTML = '<div class="loading-spinner" style="grid-column:1/-1"><div class="spinner"></div></div>';
-    const data = await api(`/api/categories/${categoryId}`);
+    const data = await api(`/api/categories/${encodeURIComponent(categoryId)}`);
 
     if (titleEl) titleEl.textContent = data.name;
     if (breadcrumbName) breadcrumbName.textContent = data.name;
 
-    // Update page title
     document.title = `${data.name} - Island Nutrition`;
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc && data.description) metaDesc.setAttribute('content', data.description);
 
     if (!data.products || data.products.length === 0) {
       grid.innerHTML = `
@@ -960,43 +1023,63 @@ async function loadProductDetail() {
 
   try {
     container.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
-    const product = await api(`/api/products/${productId}`);
+    const product = await api(`/api/products/${encodeURIComponent(productId)}`);
 
-    document.title = `${product.name} - Island Nutrition`;
+    const hasDistinctSingleFlavor = Array.isArray(product.flavors)
+      && product.flavors.length === 1
+      && product.flavors[0].flavor_name
+      && !String(product.name).toLowerCase().includes(String(product.flavors[0].flavor_name).toLowerCase());
+    const displayTitleName = hasDistinctSingleFlavor
+      ? `${product.name} (${product.flavors[0].flavor_name})`
+      : product.name;
+    document.title = `${displayTitleName} - Island Nutrition`;
 
-    const primaryImage = product.images?.find(img => img.is_primary) || product.images?.[0];
+    const metaDesc = document.querySelector('meta[name="description"]');
+    if (metaDesc && (product.short_description || product.description)) {
+      metaDesc.setAttribute('content', (product.short_description || product.description).slice(0, 200));
+    }
 
-    // Store image paths for flavor switcher (index-matched with flavors)
-    window.__productImages = (product.images || [])
-      .sort((a, b) => a.sort_order - b.sort_order)
-      .map(img => `${img.image_path}?v=4.0`);
+    const sortedImages = [...(product.images || [])].sort((a, b) => (a.sort_order - b.sort_order) || (a.id - b.id));
+    let initialImgIndex = sortedImages.findIndex(img => img.is_primary == 1);
+    if (initialImgIndex < 0) initialImgIndex = 0;
+    const primaryImage = sortedImages[initialImgIndex] || null;
+
+    window.__productImages = sortedImages.map(img => `${img.image_path}?v=4.3`);
+    window.__productImageScales = sortedImages.map(img => clampImageScale(img.display_scale));
+    window.__galleryIndex = initialImgIndex;
+
+    const hasSpecs = Array.isArray(product.specs) && product.specs.length > 0;
+    const hasIngredients = Boolean(product.ingredients && String(product.ingredients).trim());
+    const hasUsage = Boolean(product.usage_instructions && String(product.usage_instructions).trim());
+    const activeTab = hasSpecs ? 'specs' : (hasIngredients ? 'ingredients' : 'usage');
 
     container.innerHTML = `
       <div class="product-detail-grid">
         <!-- Gallery with Slideshow -->
         <div class="product-gallery">
           <div class="product-gallery-main">
-            ${product.images && product.images.length > 1 ? `
-              <button class="gallery-arrow gallery-arrow-left" onclick="galleryPrev()" aria-label="Previous image">
+            ${sortedImages.length > 1 ? `
+              <button type="button" class="gallery-arrow gallery-arrow-left" onclick="galleryPrev()" aria-label="Previous image">
                 <i class="fa-solid fa-chevron-left"></i>
               </button>
             ` : ''}
             <img id="main-product-image"
-              src="${primaryImage ? `${primaryImage.image_path}?v=4.0` : '/assets/images/island-logo-white.png'}"
-              alt="${product.name}">
-            ${product.images && product.images.length > 1 ? `
-              <button class="gallery-arrow gallery-arrow-right" onclick="galleryNext()" aria-label="Next image">
+              src="${primaryImage ? `${escHTML(primaryImage.image_path)}?v=4.3` : '/assets/images/island-logo-white.png'}"
+              alt="${escHTML(product.name)}"
+              style="--img-scale:${window.__productImageScales[initialImgIndex] || 1}">
+            ${sortedImages.length > 1 ? `
+              <button type="button" class="gallery-arrow gallery-arrow-right" onclick="galleryNext()" aria-label="Next image">
                 <i class="fa-solid fa-chevron-right"></i>
               </button>
             ` : ''}
           </div>
-          ${product.images && product.images.length > 1 ? `
+          ${sortedImages.length > 1 ? `
             <div class="product-gallery-thumbs">
-              ${product.images.map((img, i) => `
-                <div class="product-gallery-thumb ${i === 0 ? 'active' : ''}"
-                     onclick="galleryGoTo(${i})">
-                  <img src="${img.image_path}?v=4.0" alt="View ${i + 1}">
-                </div>
+              ${sortedImages.map((img, i) => `
+                <button type="button" class="product-gallery-thumb ${i === initialImgIndex ? 'active' : ''}"
+                     onclick="galleryGoTo(${i})" aria-label="View product image ${i + 1}">
+                  <img src="${escHTML(img.image_path)}?v=4.3" alt="${escHTML(product.name)} view ${i + 1}">
+                </button>
               `).join('')}
             </div>
           ` : ''}
@@ -1009,33 +1092,31 @@ async function loadProductDetail() {
             <span class="separator">/</span>
             <a href="/products.html">Products</a>
             <span class="separator">/</span>
-            <a href="/category.html?id=${product.category_id}">${product.category_name}</a>
+            <a href="/category.html?id=${encodeURIComponent(product.category_id)}">${escHTML(product.category_name)}</a>
             <span class="separator">/</span>
-            <span>${product.name}</span>
+            <span>${escHTML(product.name)}</span>
           </div>
 
-          <a href="/category.html?id=${product.category_id}" class="product-category-link">
-            ${product.category_name}
+          <a href="/category.html?id=${encodeURIComponent(product.category_id)}" class="product-category-link">
+            ${escHTML(product.category_name)}
           </a>
 
-          <h1>${product.name}</h1>
+          <h1>${escHTML(product.name)}</h1>
 
-          ${product.description ? `
-            <p class="product-description">${product.description}</p>
-          ` : ''}
+          ${product.description ? renderBilingual(product.description, 'product-description') : ''}
 
           ${product.weight || product.servings ? `
             <div class="product-meta-grid">
               ${product.weight ? `
                 <div class="product-meta-item">
                   <div class="product-meta-label">${/capsule|tablet|softgel|caps|pill/i.test(product.weight) ? 'Quantity / Form' : 'Net Weight'}</div>
-                  <div class="product-meta-value">${product.weight}</div>
+                  <div class="product-meta-value">${escHTML(product.weight)}</div>
                 </div>
               ` : ''}
               ${product.servings ? `
                 <div class="product-meta-item">
                   <div class="product-meta-label">Servings</div>
-                  <div class="product-meta-value">${formatServings(product.servings)}</div>
+                  <div class="product-meta-value">${escHTML(formatServings(product.servings))}</div>
                 </div>
               ` : ''}
             </div>
@@ -1046,49 +1127,51 @@ async function loadProductDetail() {
               <h3>${product.flavors.length === 1 ? 'Flavor' : 'Available Flavors'}</h3>
               <div class="flavor-tags">
                 ${product.flavors.map((f, idx) => `
-                  <span class="flavor-tag ${idx === 0 ? 'active' : ''}" onclick="switchFlavor(${idx}, this)"
-                        style="cursor:pointer;" data-flavor-index="${idx}">
-                    <span class="flavor-dot" style="background:${f.color_code || '#ffffff'}"></span>
-                    ${f.flavor_name}
-                  </span>
+                  <button type="button" class="flavor-tag ${idx === 0 ? 'active' : ''}" onclick="switchFlavor(${idx}, this)"
+                        data-flavor-index="${idx}">
+                    <span class="flavor-dot" style="background:${sanitizeHexColor(f.color_code, '#ffffff')}"></span>
+                    ${escHTML(f.flavor_name)}
+                  </button>
                 `).join('')}
               </div>
             </div>
           ` : ''}
 
           <!-- Tabs -->
-          <div class="product-tabs">
-            <div class="tab-header">
-              ${product.specs && product.specs.length > 0 ? '<button class="tab-btn active" onclick="switchTab(\'specs\', this)">Specifications</button>' : ''}
-              ${product.ingredients ? '<button class="tab-btn ${!product.specs || product.specs.length === 0 ? "active" : ""}" onclick="switchTab(\'ingredients\', this)">Ingredients</button>' : ''}
-              ${product.usage_instructions ? '<button class="tab-btn" onclick="switchTab(\'usage\', this)">How to Use</button>' : ''}
+          ${(hasSpecs || hasIngredients || hasUsage) ? `
+            <div class="product-tabs">
+              <div class="tab-header" role="tablist" aria-label="Product details">
+                ${hasSpecs ? `<button type="button" role="tab" aria-selected="${activeTab === 'specs'}" aria-controls="tab-specs" class="tab-btn ${activeTab === 'specs' ? 'active' : ''}" onclick="switchTab('specs', this)">Specifications</button>` : ''}
+                ${hasIngredients ? `<button type="button" role="tab" aria-selected="${activeTab === 'ingredients'}" aria-controls="tab-ingredients" class="tab-btn ${activeTab === 'ingredients' ? 'active' : ''}" onclick="switchTab('ingredients', this)">Ingredients</button>` : ''}
+                ${hasUsage ? `<button type="button" role="tab" aria-selected="${activeTab === 'usage'}" aria-controls="tab-usage" class="tab-btn ${activeTab === 'usage' ? 'active' : ''}" onclick="switchTab('usage', this)">How to Use</button>` : ''}
+              </div>
+
+              ${hasSpecs ? `
+                <div class="tab-content ${activeTab === 'specs' ? 'active' : ''}" id="tab-specs" role="tabpanel">
+                  <table class="specs-table">
+                    ${product.specs.map(spec => `
+                      <tr>
+                        <td>${escHTML(spec.spec_name)}</td>
+                        <td>${escHTML(spec.spec_value)}</td>
+                      </tr>
+                    `).join('')}
+                  </table>
+                </div>
+              ` : ''}
+
+              ${hasIngredients ? `
+                <div class="tab-content ${activeTab === 'ingredients' ? 'active' : ''}" id="tab-ingredients" role="tabpanel">
+                  ${renderBilingual(product.ingredients, 'tab-text')}
+                </div>
+              ` : ''}
+
+              ${hasUsage ? `
+                <div class="tab-content ${activeTab === 'usage' ? 'active' : ''}" id="tab-usage" role="tabpanel">
+                  ${renderBilingual(product.usage_instructions, 'tab-text')}
+                </div>
+              ` : ''}
             </div>
-
-            ${product.specs && product.specs.length > 0 ? `
-              <div class="tab-content active" id="tab-specs">
-                <table class="specs-table">
-                  ${product.specs.map(spec => `
-                    <tr>
-                      <td>${spec.spec_name}</td>
-                      <td>${spec.spec_value}</td>
-                    </tr>
-                  `).join('')}
-                </table>
-              </div>
-            ` : ''}
-
-            ${product.ingredients ? `
-              <div class="tab-content ${!product.specs || product.specs.length === 0 ? 'active' : ''}" id="tab-ingredients">
-                <div class="tab-text">${product.ingredients}</div>
-              </div>
-            ` : ''}
-
-            ${product.usage_instructions ? `
-              <div class="tab-content" id="tab-usage">
-                <div class="tab-text">${product.usage_instructions}</div>
-              </div>
-            ` : ''}
-          </div>
+          ` : ''}
         </div>
       </div>
 
@@ -1107,22 +1190,22 @@ async function loadProductDetail() {
 
     initScrollAnimations();
 
-    // If a flavor index or flavor name was passed, activate that exact flavor
+    // Activate requested flavor deep-link (?flavor=index or ?flavor=Name)
     const flavorParam = params.get('flavor');
     if (flavorParam !== null && flavorParam !== undefined) {
       let targetIdx = parseInt(flavorParam, 10);
-      if (isNaN(targetIdx) && product.flavors) {
-        targetIdx = product.flavors.findIndex(f => f.flavor_name && f.flavor_name.toLowerCase() === flavorParam.toLowerCase().trim());
+      if (isNaN(targetIdx) && Array.isArray(product.flavors)) {
+        targetIdx = product.flavors.findIndex(
+          f => f.flavor_name && f.flavor_name.toLowerCase() === flavorParam.toLowerCase().trim()
+        );
       }
-      if (!isNaN(targetIdx) && targetIdx >= 0 && targetIdx < (product.images || []).length) {
-        if (targetIdx !== 0) {
+      if (!isNaN(targetIdx) && targetIdx >= 0) {
+        const flavorTags = document.querySelectorAll('.flavor-tag');
+        if (targetIdx < flavorTags.length) {
+          flavorTags.forEach((t, i) => t.classList.toggle('active', i === targetIdx));
+        }
+        if (targetIdx < sortedImages.length && targetIdx !== initialImgIndex) {
           galleryGoTo(targetIdx);
-          setTimeout(() => galleryGoTo(targetIdx), 150);
-        } else {
-          const thumbs = document.querySelectorAll('.product-gallery-thumb');
-          thumbs.forEach((t, i) => t.classList.toggle('active', i === 0));
-          const flavorTags = document.querySelectorAll('.flavor-tag');
-          flavorTags.forEach((t, i) => t.classList.toggle('active', i === 0));
         }
       }
     }
@@ -1137,28 +1220,31 @@ window.__galleryIndex = 0;
 function galleryGoTo(index) {
   if (!window.__productImages || window.__productImages.length === 0) return;
   const total = window.__productImages.length;
-  // Wrap around
   if (index < 0) index = total - 1;
   if (index >= total) index = 0;
   window.__galleryIndex = index;
 
-  // Switch main image with smooth fade
   const mainImg = document.getElementById('main-product-image');
   if (mainImg) {
     mainImg.style.opacity = '0';
     setTimeout(() => {
       mainImg.src = window.__productImages[index];
+      mainImg.style.setProperty('--img-scale', String((window.__productImageScales && window.__productImageScales[index]) || 1));
       mainImg.style.opacity = '1';
-    }, 200);
+    }, 180);
   }
 
-  // Update active thumbnail
   const thumbs = document.querySelectorAll('.product-gallery-thumb');
   thumbs.forEach((t, i) => t.classList.toggle('active', i === index));
 
-  // Sync active flavor tag
+  // Keep single-flavor tag active across all gallery slides (Tub + Directions + Nutrition Facts);
+  // on multi-flavor products, sync active flavor pill when viewing a mapped flavor slide (0..flavors.length-1).
   const flavorTags = document.querySelectorAll('.flavor-tag');
-  flavorTags.forEach((t, i) => t.classList.toggle('active', i === index));
+  if (flavorTags.length > 1 && index < flavorTags.length) {
+    flavorTags.forEach((t, i) => t.classList.toggle('active', i === index));
+  } else if (flavorTags.length === 1) {
+    flavorTags[0].classList.add('active');
+  }
 }
 
 function galleryPrev() {
@@ -1169,33 +1255,40 @@ function galleryNext() {
   galleryGoTo(window.__galleryIndex + 1);
 }
 
-// Legacy image switcher (for direct calls)
-function switchImage(src, thumb) {
-  const idx = window.__productImages ? window.__productImages.indexOf(src) : -1;
-  if (idx >= 0) {
-    galleryGoTo(idx);
-  } else {
-    const mainImg = document.getElementById('main-product-image');
-    if (mainImg) {
-      mainImg.style.opacity = '0';
-      setTimeout(() => { mainImg.src = src; mainImg.style.opacity = '1'; }, 200);
-    }
+function switchFlavor(index, flavorEl) {
+  const flavorTags = document.querySelectorAll('.flavor-tag');
+  flavorTags.forEach((t, i) => t.classList.toggle('active', i === index || t === flavorEl));
+  if (window.__productImages && index < window.__productImages.length) {
+    galleryGoTo(index);
   }
 }
 
-// Flavor switcher — links flavor[index] to image[index]
-function switchFlavor(index, flavorEl) {
-  galleryGoTo(index);
+function renderBilingual(text, className) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  const parts = raw.split(/\nSvenska\n/);
+  const swedish = parts.slice(1).join('\nSvenska\n').trim();
+  const english = parts[0].trim();
+  if (!swedish) return `<div class="${className}">${escHTML(raw)}</div>`;
+  return `
+    ${english ? `<div class="lang-block"><span class="lang-label">English</span><div class="${className}">${escHTML(english)}</div></div>` : ''}
+    <div class="lang-block"><span class="lang-label">Svenska</span><div class="${className}">${escHTML(swedish)}</div></div>
+  `;
 }
 
-// Tab switcher
 function switchTab(tabName, btn) {
   document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
-  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.tab-btn').forEach(b => {
+    b.classList.remove('active');
+    b.setAttribute('aria-selected', 'false');
+  });
 
   const tab = document.getElementById(`tab-${tabName}`);
   if (tab) tab.classList.add('active');
-  if (btn) btn.classList.add('active');
+  if (btn) {
+    btn.classList.add('active');
+    btn.setAttribute('aria-selected', 'true');
+  }
 }
 
 // ===== FEATURED CAROUSEL SLIDERS (Home Page) =====
@@ -1241,7 +1334,6 @@ function setupCarousel(viewportId, trackId, prevBtnId, nextBtnId, dotsId, autoIn
   if (nextBtn) nextBtn.addEventListener('click', scrollNext);
   if (prevBtn) prevBtn.addEventListener('click', scrollPrev);
 
-  // Dynamic Pagination Dots
   function updateDots() {
     if (!dotsContainer) return;
     const maxScroll = viewport.scrollWidth - viewport.clientWidth;
@@ -1251,13 +1343,13 @@ function setupCarousel(viewportId, trackId, prevBtnId, nextBtnId, dotsId, autoIn
     }
     const isSingleCard = window.innerWidth <= 768;
     const step = Math.max(1, getStep());
-    const pageCount = isSingleCard 
-      ? Math.min(items.length, 8) 
+    const pageCount = isSingleCard
+      ? Math.min(items.length, 8)
       : Math.max(2, Math.ceil(viewport.scrollWidth / (viewport.clientWidth * 0.8)));
 
     if (dotsContainer.children.length !== pageCount) {
-      dotsContainer.innerHTML = Array.from({ length: pageCount }, (_, i) => 
-        `<button class="carousel-dot ${i === 0 ? 'active' : ''}" data-page="${i}" aria-label="Page ${i + 1}"></button>`
+      dotsContainer.innerHTML = Array.from({ length: pageCount }, (_, i) =>
+        `<button type="button" class="carousel-dot ${i === 0 ? 'active' : ''}" data-page="${i}" aria-label="Page ${i + 1}"></button>`
       ).join('');
 
       dotsContainer.querySelectorAll('.carousel-dot').forEach(dot => {
@@ -1319,7 +1411,6 @@ function setupCarousel(viewportId, trackId, prevBtnId, nextBtnId, dotsId, autoIn
     viewport.scrollLeft = scrollLeft - walk;
   });
 
-  // Prevent accidental link click when dragging
   track.addEventListener('click', (e) => {
     if (hasMoved) {
       e.preventDefault();
@@ -1327,7 +1418,7 @@ function setupCarousel(viewportId, trackId, prevBtnId, nextBtnId, dotsId, autoIn
     }
   }, true);
 
-  // Autoplay with Hover Pause (Desktop only - disabled on mobile to prevent scroll hijacking)
+  // Autoplay with Hover Pause (Desktop only)
   let timer = null;
   function startAutoplay() {
     if (autoInterval <= 0 || window.innerWidth <= 768) return;
@@ -1347,34 +1438,6 @@ function setupCarousel(viewportId, trackId, prevBtnId, nextBtnId, dotsId, autoIn
   startAutoplay();
 }
 
-async function loadFeaturedCategories() {
-  const track = document.getElementById('featured-categories');
-  if (!track) return;
-
-  try {
-    const categories = await api('/api/categories');
-    if (!categories || categories.length === 0) return;
-
-    track.innerHTML = categories.map((cat, i) => `
-      <a href="/category.html?id=${cat.id}" class="category-card" style="opacity:1 !important; transform:none !important; visibility:visible !important;">
-        <div class="category-card-image">
-          ${cat.preview_image || cat.image
-            ? `<img src="${cat.preview_image || cat.image}?v=2.3" alt="${cat.name}" loading="lazy">`
-            : `<div class="no-image"><i class="fa-solid fa-box"></i></div>`
-          }
-        </div>
-        <div class="category-card-info">
-          <div class="category-card-name">${cat.name}</div>
-        </div>
-      </a>
-    `).join('');
-
-    setupCarousel('categories-viewport', 'featured-categories', 'cat-prev-btn', 'cat-next-btn', 'cat-carousel-dots', 3600);
-  } catch (err) {
-    console.error('Failed to load featured categories:', err);
-  }
-}
-
 async function loadFeaturedProducts() {
   const track = document.getElementById('featured-products');
   if (!track) return;
@@ -1386,14 +1449,12 @@ async function loadFeaturedProducts() {
     }
     if (!rawProducts || rawProducts.length === 0) return;
 
-    // Expand by flavors so each flavor shines as its own professional spotlight card
     const products = expandProductsByFlavors(rawProducts);
 
-    // Place products with the NEW badge at the very front of featured products
     products.sort((a, b) => {
       const aIsNew = (a.is_new == 1 || a.is_new === true || a.is_new === '1' || (a.badge_text && a.badge_text.trim().toUpperCase() === 'NEW')) ? 1 : 0;
       const bIsNew = (b.is_new == 1 || b.is_new === true || b.is_new === '1' || (b.badge_text && b.badge_text.trim().toUpperCase() === 'NEW')) ? 1 : 0;
-      if (aIsNew !== bIsNew) return bIsNew - aIsNew; // NEW products first!
+      if (aIsNew !== bIsNew) return bIsNew - aIsNew;
       return (a.sort_order || 0) - (b.sort_order || 0);
     });
 
@@ -1419,51 +1480,6 @@ function renderProductCards(container, products) {
   }
 }
 
-// ===== SEARCH =====
-function initSearch() {
-  const searchInput = document.getElementById('search-input');
-  if (!searchInput) return;
-
-  let timeout;
-  searchInput.addEventListener('input', (e) => {
-    clearTimeout(timeout);
-    timeout = setTimeout(() => {
-      const query = e.target.value.trim();
-      if (query.length >= 2) {
-        searchProducts(query);
-      } else if (query.length === 0) {
-        loadCategories();
-      }
-    }, 300);
-  });
-}
-
-async function searchProducts(query) {
-  const grid = document.getElementById('categories-grid') || document.getElementById('products-grid');
-  if (!grid) return;
-
-  try {
-    const products = await api(`/api/products?search=${encodeURIComponent(query)}`);
-
-    if (products.length === 0) {
-      grid.innerHTML = `
-        <div class="empty-state" style="grid-column:1/-1">
-          <div class="empty-state-icon"><i class="fa-solid fa-magnifying-glass"></i></div>
-          <h3>No Results</h3>
-          <p>No products found for "${query}"</p>
-        </div>
-      `;
-      return;
-    }
-
-    // Switch grid to products layout
-    grid.className = 'products-grid';
-    renderProductCards(grid, expandProductsByFlavors(products));
-  } catch (err) {
-    console.error('Search failed:', err);
-  }
-}
-
 // ===== CONTACT & INQUIRY FORMS =====
 async function handleInquirySubmit(e) {
   e.preventDefault();
@@ -1472,15 +1488,18 @@ async function handleInquirySubmit(e) {
   const originalHtml = submitBtn ? submitBtn.innerHTML : '<span>SUBMIT</span>';
 
   const formData = new FormData(form);
+  const topic = (formData.get('topic') || form.querySelector('[name="topic"]')?.value || '').trim();
+  const rawMessage = (formData.get('message') || form.querySelector('[name="message"]')?.value || '').trim();
+
   const payload = {
     name: (formData.get('name') || form.querySelector('[name="name"]')?.value || '').trim(),
     phone: (formData.get('phone') || form.querySelector('[name="phone"]')?.value || '').trim(),
     email: (formData.get('email') || form.querySelector('[name="email"]')?.value || '').trim(),
     company: (formData.get('company') || form.querySelector('[name="company"]')?.value || '').trim(),
-    message: (formData.get('message') || form.querySelector('[name="message"]')?.value || '').trim()
+    message: topic && rawMessage ? `[${topic}] ${rawMessage}` : rawMessage
   };
 
-  if (!payload.name || !payload.email || !payload.message) {
+  if (!payload.name || !payload.email || !rawMessage) {
     showToast('Please fill out all required fields (*)', 'error');
     return;
   }
@@ -1496,8 +1515,9 @@ async function handleInquirySubmit(e) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Submission failed');
+    let data = {};
+    try { data = await res.json(); } catch (_) {}
+    if (!res.ok) throw new Error(data.error || 'Unable to submit inquiry. Please try again.');
 
     showToast('Thank you! Your inquiry has been received. Our team will contact you shortly.', 'success');
     form.reset();
@@ -1510,27 +1530,17 @@ async function handleInquirySubmit(e) {
       }, 2200);
     }
   } catch (err) {
-    console.warn('Inquiry submit fallback:', err.message);
-    showToast('Thank you! Your inquiry has been received. Our team will contact you shortly.', 'success');
-    form.reset();
+    console.error('Inquiry submit failed:', err);
+    showToast(err.message || 'Unable to send your message right now. Please check your connection and try again.', 'error');
     if (submitBtn) {
-      submitBtn.innerHTML = '<i class="fa-solid fa-check" style="margin-right:8px;"></i> SENT!';
-      setTimeout(() => {
-        submitBtn.disabled = false;
-        submitBtn.innerHTML = originalHtml;
-      }, 2200);
+      submitBtn.disabled = false;
+      submitBtn.innerHTML = originalHtml;
     }
   }
 }
 
 window.handleInquirySubmit = handleInquirySubmit;
 window.handleContactSubmit = handleInquirySubmit;
-
-function initContactForm() {
-  const form = document.getElementById('contact-form') || document.getElementById('home-inquiry-form');
-  if (!form) return;
-  form.addEventListener('submit', handleInquirySubmit);
-}
 
 // ===== HELPER: Hex to RGBA =====
 function hexToRgba(hex, alpha) {
@@ -1554,11 +1564,12 @@ async function initHeroSlider() {
 
   let products = [];
   try {
-    const featured = await api('/api/products?featured=true');
-    if (featured && featured.length > 0) {
-      products = featured;
+    const heroProducts = await api('/api/products?hero=true');
+    if (heroProducts && heroProducts.length > 0) {
+      products = heroProducts;
     } else {
-      products = await api('/api/products?limit=6');
+      const featured = await api('/api/products?featured=true');
+      products = (featured && featured.length > 0) ? featured : await api('/api/products?limit=6');
     }
   } catch (err) {
     console.error('Failed to load hero slider products:', err);
@@ -1568,12 +1579,10 @@ async function initHeroSlider() {
   if (!products || products.length === 0) return;
 
   let currentIndex = 0;
-  const slideDuration = 5500; // 5.5 seconds per slide
+  const slideDuration = 5500;
   let isPaused = false;
-  let progressAnimationId = null;
-  let startTime = Date.now();
+  let enterCleanupTimer = null;
 
-  // Elements
   const titlePrefixEl = document.getElementById('hero-title-prefix');
   const badgeTextEl = document.getElementById('hero-badge-text');
   const badgeDotEl = document.getElementById('hero-badge-dot');
@@ -1596,7 +1605,6 @@ async function initHeroSlider() {
 
   if (totalSlidesEl) totalSlidesEl.textContent = String(products.length).padStart(2, '0');
 
-  // Explore All Button Navigation
   const exploreBtn = document.getElementById('hero-explore-all-btn');
   if (exploreBtn) {
     exploreBtn.addEventListener('click', (e) => {
@@ -1607,12 +1615,12 @@ async function initHeroSlider() {
 
   // Render Dots
   if (dotsContainer) {
-    dotsContainer.innerHTML = products.map((_, i) => 
-      `<button class="hero-dot ${i === 0 ? 'active' : ''}" data-index="${i}" aria-label="Go to slide ${i + 1}"></button>`
+    dotsContainer.classList.toggle('hero-slider-dots--compact', products.length > 6);
+    dotsContainer.innerHTML = products.map((_, i) =>
+      `<button type="button" class="hero-dot ${i === 0 ? 'active' : ''}" data-index="${i}" aria-label="Go to slide ${i + 1}"></button>`
     ).join('');
 
-    const dots = dotsContainer.querySelectorAll('.hero-dot');
-    dots.forEach(dot => {
+    dotsContainer.querySelectorAll('.hero-dot').forEach(dot => {
       dot.addEventListener('click', () => {
         const idx = parseInt(dot.getAttribute('data-index'), 10);
         if (idx !== currentIndex) {
@@ -1624,9 +1632,12 @@ async function initHeroSlider() {
 
   function getProductColor(p) {
     if (p.flavors && p.flavors.length > 0 && p.flavors[0].color_code) {
-      const c = p.flavors[0].color_code;
-      if (c === '#000000' || c === '#ffffff' || c === '#451a03' || c === '#78350f' || c === '#e2e8f0') return '#06d6a0';
-      return c;
+      const raw = sanitizeHexColor(p.flavors[0].color_code, '#06d6a0');
+      const c = raw.toLowerCase();
+      if (c === '#000000' || c === '#ffffff' || c === '#451a03' || c === '#78350f' || c === '#e2e8f0') {
+        return '#06d6a0';
+      }
+      return raw;
     }
     const catSlug = (p.category_slug || '').toLowerCase();
     if (catSlug.includes('pre-workout')) return '#84cc16';
@@ -1644,67 +1655,57 @@ async function initHeroSlider() {
     const accentColor = getProductColor(p);
 
     function applySlideData() {
-      // 1. Text & Category
       if (titlePrefixEl) titlePrefixEl.textContent = p.category_name ? p.category_name.toUpperCase() : 'QUALITY SUPPLEMENT';
       if (productNameEl) {
         productNameEl.textContent = p.name;
         const is2Line = (p.name && p.name.length > 22) || (p.name && p.name.includes('\n'));
-        if (is2Line) {
-          productNameEl.classList.add('hero-title-2line');
-        } else {
-          productNameEl.classList.remove('hero-title-2line');
-        }
+        productNameEl.classList.toggle('hero-title-2line', Boolean(is2Line));
       }
-      if (badgeTextEl) badgeTextEl.textContent = `${p.category_name || 'Flagship'} • ${p.badge_text || (p.is_new ? 'NEW RELEASE' : 'TOP RATED')}`;
-      
+      if (badgeTextEl) {
+        badgeTextEl.textContent = `${p.category_name || 'Flagship'} • ${p.badge_text || (p.is_new ? 'NEW RELEASE' : 'TOP RATED')}`;
+      }
+
       const cleanDesc = p.short_description || p.description || '';
       if (descEl) descEl.textContent = cleanDesc.length > 220 ? cleanDesc.substring(0, 217) + '...' : cleanDesc;
 
-      // 2. Links - Target exact product and active flavor
-      const activeFlavor = (p.flavors && p.flavors.length > 0) ? p.flavors[0].flavor_name : null;
+      const activeFlavor = (p.flavors && p.flavors.length > 1) ? p.flavors[0].flavor_name : null;
       const flavorQuery = activeFlavor ? `&flavor=${encodeURIComponent(activeFlavor)}` : '';
-      const targetUrl = `/product.html?id=${p.id}${flavorQuery}`;
+      const targetUrl = `/product.html?id=${encodeURIComponent(p.id)}${flavorQuery}`;
       if (primaryCta) primaryCta.href = targetUrl;
       if (productLink) productLink.href = targetUrl;
 
       const chipTopEl = document.getElementById('hero-chip-top');
       const chipBottomEl = document.getElementById('hero-chip-bottom');
       if (chipTopEl) {
-        chipTopEl.style.cursor = 'pointer';
         chipTopEl.onclick = () => { window.location.href = targetUrl; };
       }
       if (chipBottomEl) {
-        chipBottomEl.style.cursor = 'pointer';
         chipBottomEl.onclick = () => { window.location.href = targetUrl; };
       }
 
-      // 3. Product Image
       if (productImg && p.primary_image) {
-        productImg.src = `${p.primary_image}?v=4.0`;
+        productImg.src = `${p.primary_image}?v=4.3`;
         productImg.alt = p.name;
-        if (isHeavyProduct(p)) {
-          productImg.classList.add('hero-img--giant');
-        } else {
-          productImg.classList.remove('hero-img--giant');
-        }
+        productImg.style.setProperty('--img-scale', String(imageScaleForPath(p.images, p.primary_image)));
+        productImg.classList.toggle('hero-img--giant', isHeavyProduct(p));
       }
 
-      // 4. Quick Specs
       if (specsRowEl) {
         const specItems = [];
         if (p.servings) {
-          specItems.push(`<div class="hero-spec-pill"><i class="fa-solid fa-fire-flame-curved"></i> <span>${formatServings(p.servings)}</span></div>`);
+          specItems.push(`<div class="hero-spec-pill"><i class="fa-solid fa-fire-flame-curved"></i> <span>${escHTML(formatServings(p.servings))}</span></div>`);
         }
         if (p.weight) {
           const isPill = /capsule|tablet|softgel|caps|pill/i.test(p.weight);
-          specItems.push(`<div class="hero-spec-pill"><i class="fa-solid ${isPill ? 'fa-pills' : 'fa-weight-scale'}"></i> <span>${p.weight}</span></div>`);
+          specItems.push(`<div class="hero-spec-pill"><i class="fa-solid ${isPill ? 'fa-pills' : 'fa-weight-scale'}"></i> <span>${escHTML(p.weight)}</span></div>`);
         }
         if (p.flavors && p.flavors.length > 0) {
           const flv = p.flavors[0];
+          const safeDot = sanitizeHexColor(flv.color_code, accentColor);
           specItems.push(`
             <div class="hero-spec-pill flavor-spec">
-              <span class="flavor-dot" style="background:${flv.color_code || accentColor};"></span>
-              <span>${p.flavors.length > 1 ? p.flavors.length + ' Flavors' : flv.flavor_name}</span>
+              <span class="flavor-dot" style="background:${safeDot};"></span>
+              <span>${p.flavors.length > 1 ? p.flavors.length + ' Flavors' : escHTML(flv.flavor_name)}</span>
             </div>
           `);
         } else {
@@ -1713,19 +1714,15 @@ async function initHeroSlider() {
         specsRowEl.innerHTML = specItems.join('');
       }
 
-      // 5. Floating Chips
       if (chipTopText) {
         chipTopText.textContent = p.badge_text ? `${p.badge_text} Formula` : 'Swedish Quality';
       }
       if (chipBottomText) {
-        if (p.flavors && p.flavors.length > 0) {
-          chipBottomText.textContent = `${p.flavors[0].flavor_name}`;
-        } else {
-          chipBottomText.textContent = '100% Pure Potency';
-        }
+        chipBottomText.textContent = (p.flavors && p.flavors.length > 0)
+          ? p.flavors[0].flavor_name
+          : '100% Pure Potency';
       }
 
-      // 6. Dynamic Ambient Colors
       if (auraGlow) {
         auraGlow.style.background = `radial-gradient(circle, ${hexToRgba(accentColor, 0.35)} 0%, ${hexToRgba(accentColor, 0.08)} 55%, transparent 70%)`;
       }
@@ -1741,7 +1738,6 @@ async function initHeroSlider() {
         badgeDotEl.style.boxShadow = `0 0 10px ${accentColor}`;
       }
 
-      // 7. Counter & Dots
       if (currSlideEl) currSlideEl.textContent = String(index + 1).padStart(2, '0');
       const dots = dotsContainer ? dotsContainer.querySelectorAll('.hero-dot') : [];
       dots.forEach((d, i) => {
@@ -1754,33 +1750,39 @@ async function initHeroSlider() {
       return;
     }
 
-    // Animate Exit
     const animElements = [productNameEl, titlePrefixEl, descEl, specsRowEl, productImg];
+    if (enterCleanupTimer) clearTimeout(enterCleanupTimer);
     animElements.forEach(el => {
-      if (el) el.classList.add('slide-exit');
+      if (el) {
+        el.classList.remove('slide-enter');
+        el.classList.add('slide-exit');
+      }
     });
 
     setTimeout(() => {
       applySlideData();
 
-      // Animate Enter
       animElements.forEach(el => {
         if (el) {
           el.classList.remove('slide-exit');
           el.classList.add('slide-enter');
         }
       });
+
+      enterCleanupTimer = setTimeout(() => {
+        animElements.forEach(el => {
+          if (el) el.classList.remove('slide-enter');
+        });
+      }, 420);
     }, 180);
   }
 
-  // High Performance CSS Transition Progress Bar (Zero CPU overhead on mobile)
   let slideTimer = null;
   function startProgressBar() {
     if (slideTimer) clearTimeout(slideTimer);
     if (progressBar) {
       progressBar.style.transition = 'none';
       progressBar.style.width = '0%';
-      // Force repaint to reset transition cleanly
       void progressBar.offsetWidth;
       if (!isPaused) {
         progressBar.style.transition = `width ${slideDuration}ms linear`;
@@ -1794,12 +1796,11 @@ async function initHeroSlider() {
     }
   }
 
-  // Preload next product image in background for instant transition
   function preloadNextSlide(idx) {
     const nextProd = products[(idx + 1) % products.length];
     if (nextProd && nextProd.primary_image) {
       const img = new Image();
-      img.src = `${nextProd.primary_image}?v=4.0`;
+      img.src = `${nextProd.primary_image}?v=4.3`;
     }
   }
 
@@ -1821,7 +1822,6 @@ async function initHeroSlider() {
   if (nextBtn) nextBtn.addEventListener('click', nextSlide);
   if (prevBtn) prevBtn.addEventListener('click', prevSlide);
 
-  // Pause on hover
   hero.addEventListener('mouseenter', () => {
     isPaused = true;
     if (slideTimer) clearTimeout(slideTimer);
@@ -1839,8 +1839,6 @@ async function initHeroSlider() {
     }
   });
 
-
-  // Touch Swipe for Mobile
   let touchStartX = 0;
   let touchEndX = 0;
   hero.addEventListener('touchstart', (e) => {
@@ -1860,7 +1858,6 @@ async function initHeroSlider() {
     }
   }, { passive: true });
 
-  // Initial Slide Render (instant without exit/enter animation flicker)
   renderSlide(0, true);
   preloadNextSlide(0);
   startProgressBar();

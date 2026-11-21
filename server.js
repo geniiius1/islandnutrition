@@ -1,12 +1,12 @@
 const express = require('express');
 const path = require('path');
+const crypto = require('crypto');
 const multer = require('multer');
 const bcrypt = require('bcryptjs');
 const session = require('express-session');
 const { createDatabase } = require('./db');
 const { seedInitialData } = require('./seed');
 const fs = require('fs');
-const sharp = require('sharp');
 const compression = require('compression');
 
 // ============================================================
@@ -14,24 +14,109 @@ const compression = require('compression');
 // ============================================================
 const app = express();
 const PORT = process.env.PORT || 3000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+if (IS_PROD) {
+  app.set('trust proxy', 1);
+}
+app.disable('x-powered-by');
 
 // Enable gzip/deflate compression for all text, json, html, css, js responses
 app.use(compression());
 
+// Security headers across all responses
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
 // Database handle (initialized in startServer)
 let db;
+
+// Persistent session secret so server restarts do not invalidate active admin sessions
+function getSessionSecret() {
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  const dataDir = path.join(__dirname, 'data');
+  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+  const secretFile = path.join(dataDir, '.session_secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const generated = crypto.randomBytes(48).toString('hex');
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    return generated;
+  } catch (e) {
+    return crypto.randomBytes(48).toString('hex');
+  }
+}
 
 // ============================================================
 // MIDDLEWARE
 // ============================================================
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(session({
-  secret: 'island-nutrition-secret-' + Date.now(),
+  name: 'in.sid',
+  secret: getSessionSecret(),
   resave: false,
   saveUninitialized: false,
-  cookie: { maxAge: 24 * 60 * 60 * 1000 }
+  cookie: {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: IS_PROD,
+    maxAge: 24 * 60 * 60 * 1000
+  }
 }));
+
+// Lightweight Sliding-Window Rate Limiter (Zero external dependencies)
+function createRateLimiter({ windowMs, max, message }) {
+  const hits = new Map();
+  const cleanupTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [key, entry] of hits.entries()) {
+      if (now > entry.resetAt) hits.delete(key);
+    }
+  }, Math.min(windowMs, 60000));
+  if (cleanupTimer.unref) cleanupTimer.unref();
+
+  const middleware = (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const now = Date.now();
+    let entry = hits.get(ip);
+    if (!entry || now > entry.resetAt) {
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(ip, entry);
+    }
+    entry.count++;
+    if (entry.count > max) {
+      const retryAfter = Math.ceil((entry.resetAt - now) / 1000);
+      res.setHeader('Retry-After', String(retryAfter));
+      return res.status(429).json({ error: message || 'Too many requests. Please try again later.' });
+    }
+    next();
+  };
+  middleware.resetKey = (req) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    hits.delete(ip);
+  };
+  return middleware;
+}
+
+const loginLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: 'Too many login attempts. Please wait 15 minutes before trying again.'
+});
+
+const inquiryLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 12,
+  message: 'Too many inquiries submitted recently. Please wait a few minutes and try again.'
+});
 
 // In-Memory Fast API Cache (reduces repeated SQLite queries to 0ms)
 const apiCache = new Map();
@@ -49,29 +134,240 @@ function invalidateApiCache() {
   apiCache.clear();
 }
 
-// Invalidate API cache on any admin mutations
+// Invalidate API cache before and after any admin mutations
 app.use('/api/admin', (req, res, next) => {
   if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(req.method)) {
     invalidateApiCache();
+    res.on('finish', invalidateApiCache);
+  }
+  next();
+});
+
+// Protect Admin Dashboard HTML before static middleware
+app.use((req, res, next) => {
+  if (req.method === 'GET' && (req.path === '/admin' || req.path === '/admin/' || req.path === '/admin/index.html')) {
+    if (!req.session || !req.session.adminId) {
+      return res.redirect('/admin/login.html');
+    }
   }
   next();
 });
 
 // HTTP Cache headers: Fast, light, aggressive static caching with conditional revalidation
 app.use((req, res, next) => {
-  // HTML: Always validate for instant updates with 304 fallback
-  if (req.path.endsWith('.html') || req.path === '/') {
+  if (req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store');
+  } else if (req.path.endsWith('.html') || req.path === '/' || req.path === '/product' || req.path === '/category') {
     res.setHeader('Cache-Control', 'no-cache');
-  } 
-  // Versioned assets or images: 7 days cache with 1 day stale-while-revalidate
-  else if (req.query.v || req.path.startsWith('/uploads/') || req.path.startsWith('/assets/')) {
+  } else if (req.query.v || req.path.startsWith('/uploads/') || req.path.startsWith('/assets/')) {
     res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
-  } 
-  // CSS & JS: 1 day cache with conditional revalidation
-  else if (req.path.endsWith('.css') || req.path.endsWith('.js')) {
+  } else if (req.path.endsWith('.css') || req.path.endsWith('.js')) {
     res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
   }
   next();
+});
+
+// ============================================================
+// HELPERS: HTML Escaping & Dynamic SSR Meta Injection
+// ============================================================
+function escapeHtmlAttr(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function getBaseUrl(req) {
+  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const host = req.get('host') || `localhost:${PORT}`;
+  return `${proto}://${host}`;
+}
+
+// Legacy slug aliases (each flavor page keeps its own standalone product ID)
+const LEGACY_PRODUCT_ALIASES = {
+  'whey-x3': 'whey-x3-chocolate-muffin',
+  'whey-x3-protein-complex': 'whey-x3-chocolate-muffin'
+};
+
+function renderProductPageHtml(req, res) {
+  const rawParam = req.query.id || req.query.slug;
+  const aliasSlug = rawParam ? LEGACY_PRODUCT_ALIASES[String(rawParam).toLowerCase()] : null;
+  if (aliasSlug && db) {
+    const aliasedProd = db.prepare('SELECT id FROM products WHERE slug = ?').get(aliasSlug);
+    if (aliasedProd) {
+      return res.redirect(301, `/product.html?id=${aliasedProd.id}`);
+    }
+  }
+
+  const filePath = path.join(__dirname, 'public', 'product.html');
+  if (!rawParam || !db) {
+    return res.sendFile(filePath);
+  }
+
+  try {
+    const product = db.prepare(`
+      SELECT p.*, c.name as category_name,
+        (SELECT pi.image_path FROM product_images pi
+         WHERE pi.product_id = p.id
+         ORDER BY pi.is_primary DESC, pi.sort_order ASC, pi.id ASC LIMIT 1) as primary_image,
+        (SELECT COUNT(*) FROM product_flavors pf WHERE pf.product_id = p.id) as flavor_count,
+        (SELECT pf.flavor_name FROM product_flavors pf WHERE pf.product_id = p.id ORDER BY pf.rowid LIMIT 1) as first_flavor
+      FROM products p
+      LEFT JOIN categories c ON p.category_id = c.id
+      WHERE p.id = ? OR p.slug = ?
+    `).get(rawParam, rawParam);
+
+    if (!product) {
+      return res.sendFile(filePath);
+    }
+
+    const baseUrl = getBaseUrl(req);
+    const hasDistinctSingleFlavor = product.flavor_count === 1
+      && product.first_flavor
+      && !String(product.name).toLowerCase().includes(String(product.first_flavor).toLowerCase());
+    const displayTitleName = hasDistinctSingleFlavor
+      ? `${product.name} (${product.first_flavor})`
+      : product.name;
+    const title = `${displayTitleName} - Island Nutrition`;
+    const desc = (product.short_description || product.description || 'Explore specifications, ingredients, and available flavors at Island Nutrition.').slice(0, 200);
+    const imageUrl = product.primary_image
+      ? `${baseUrl}${product.primary_image}`
+      : `${baseUrl}/assets/images/island-logo-white.png`;
+    const canonicalUrl = `${baseUrl}/product.html?id=${product.id}`;
+
+    const jsonLd = {
+      '@context': 'https://schema.org',
+      '@type': 'Product',
+      name: displayTitleName,
+      description: product.description || desc,
+      image: imageUrl,
+      category: product.category_name || 'Sports Nutrition',
+      brand: {
+        '@type': 'Brand',
+        name: 'Island Nutrition'
+      },
+      url: canonicalUrl
+    };
+
+    const metaBlock = [
+      `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<meta property="og:type" content="product">`,
+      `<meta property="og:site_name" content="Island Nutrition">`,
+      `<meta property="og:title" content="${escapeHtmlAttr(title)}">`,
+      `<meta property="og:description" content="${escapeHtmlAttr(desc)}">`,
+      `<meta property="og:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<meta name="twitter:card" content="summary_large_image">`,
+      `<meta name="twitter:title" content="${escapeHtmlAttr(title)}">`,
+      `<meta name="twitter:description" content="${escapeHtmlAttr(desc)}">`,
+      `<meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>`
+    ].join('\n  ');
+
+    let html = fs.readFileSync(filePath, 'utf8');
+    html = html
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(title)}</title>`)
+      .replace(/<meta\s+name="description"\s+content="[^"]*">/i, `<meta name="description" content="${escapeHtmlAttr(desc)}">`)
+      .replace('</head>', `  ${metaBlock}\n</head>`);
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.send(html);
+  } catch (e) {
+    return res.sendFile(filePath);
+  }
+}
+
+function renderCategoryPageHtml(req, res) {
+  const rawParam = req.query.id || req.query.slug;
+  const filePath = path.join(__dirname, 'public', 'category.html');
+  if (!rawParam || !db) {
+    return res.sendFile(filePath);
+  }
+
+  try {
+    const category = db.prepare(`
+      SELECT c.*,
+        (SELECT pi.image_path FROM products p2
+         LEFT JOIN product_images pi ON p2.id = pi.product_id
+         WHERE p2.category_id = c.id
+         ORDER BY p2.sort_order ASC, pi.is_primary DESC, pi.sort_order ASC LIMIT 1) as preview_image
+      FROM categories c
+      WHERE c.id = ? OR c.slug = ?
+    `).get(rawParam, rawParam);
+
+    if (!category) {
+      return res.sendFile(filePath);
+    }
+
+    const baseUrl = getBaseUrl(req);
+    const title = `${category.name} Supplements - Island Nutrition`;
+    const desc = (category.description || `Browse Island Nutrition ${category.name} supplements crafted in Sweden for peak performance.`).slice(0, 200);
+    const imgPath = category.image || category.preview_image || '/assets/images/island-logo-white.png';
+    const imageUrl = `${baseUrl}${imgPath}`;
+    const canonicalUrl = `${baseUrl}/category.html?id=${category.id}`;
+
+    const metaBlock = [
+      `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<meta property="og:type" content="website">`,
+      `<meta property="og:site_name" content="Island Nutrition">`,
+      `<meta property="og:title" content="${escapeHtmlAttr(title)}">`,
+      `<meta property="og:description" content="${escapeHtmlAttr(desc)}">`,
+      `<meta property="og:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<meta name="twitter:card" content="summary_large_image">`
+    ].join('\n  ');
+
+    let html = fs.readFileSync(filePath, 'utf8');
+    html = html
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(title)}</title>`)
+      .replace(/<meta\s+name="description"\s+content="[^"]*">/i, `<meta name="description" content="${escapeHtmlAttr(desc)}">`)
+      .replace('</head>', `  ${metaBlock}\n</head>`);
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.send(html);
+  } catch (e) {
+    return res.sendFile(filePath);
+  }
+}
+
+// Intercept dynamic SSR meta pages before express.static
+app.get(['/product', '/product.html'], renderProductPageHtml);
+app.get(['/category', '/category.html'], renderCategoryPageHtml);
+
+// ============================================================
+// SEO ROUTES: robots.txt & Dynamic sitemap.xml
+// ============================================================
+app.get('/robots.txt', (req, res) => {
+  const baseUrl = getBaseUrl(req);
+  res.type('text/plain').send(
+    `User-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\n\nSitemap: ${baseUrl}/sitemap.xml\n`
+  );
+});
+
+app.get('/sitemap.xml', (req, res) => {
+  const baseUrl = getBaseUrl(req);
+  const staticPages = [
+    { loc: `${baseUrl}/`, priority: '1.0', changefreq: 'weekly' },
+    { loc: `${baseUrl}/products.html`, priority: '0.9', changefreq: 'weekly' },
+    { loc: `${baseUrl}/about.html`, priority: '0.7', changefreq: 'monthly' },
+    { loc: `${baseUrl}/contact.html`, priority: '0.7', changefreq: 'monthly' }
+  ];
+
+  const categories = db ? db.prepare('SELECT id FROM categories ORDER BY sort_order, id').all() : [];
+  const products = db ? db.prepare('SELECT id, created_at FROM products ORDER BY sort_order, id').all() : [];
+
+  const urls = [
+    ...staticPages.map(u => `  <url>\n    <loc>${escapeHtmlAttr(u.loc)}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`),
+    ...categories.map(c => `  <url>\n    <loc>${escapeHtmlAttr(`${baseUrl}/category.html?id=${c.id}`)}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`),
+    ...products.map(p => `  <url>\n    <loc>${escapeHtmlAttr(`${baseUrl}/product.html?id=${p.id}`)}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`)
+  ];
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
+  res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.send(xml);
 });
 
 app.use(express.static(path.join(__dirname, 'public'), {
@@ -86,7 +382,7 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
 }));
 
 // ============================================================
-// FILE UPLOAD (Multer + Sharp)
+// FILE UPLOAD — original photos are stored unchanged
 // ============================================================
 const uploadsDir = path.join(__dirname, 'uploads');
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
@@ -96,36 +392,59 @@ const upload = multer({
   storage,
   limits: { fileSize: 50 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    const allowed = /jpeg|jpg|png|gif|webp|svg/;
-    const ext = allowed.test(path.extname(file.originalname).toLowerCase());
-    const mime = /image/.test(file.mimetype);
-    if (ext && mime) return cb(null, true);
-    cb(new Error('Only image files are allowed'));
+    const allowedExt = /\.(jpe?g|png|gif|webp)$/i;
+    const allowedMime = /^image\/(jpeg|png|gif|webp)$/i;
+    if (allowedExt.test(file.originalname) && allowedMime.test(file.mimetype)) {
+      return cb(null, true);
+    }
+    cb(new Error('Only JPG, PNG, GIF, and WebP image files are allowed'));
   }
 });
 
-// Process and save uploaded image (high quality for premium product photos)
-async function processAndSaveImage(buffer, originalName) {
-  const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-  const filename = uniqueSuffix + '.webp';
-  const filepath = path.join(uploadsDir, filename);
+const ORIGINAL_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
 
-  try {
-    // Automatically trim transparent border whitespace so product subject fills image canvas
-    await sharp(buffer)
-      .trim()
-      .resize(1200, 1200, { fit: 'inside', withoutEnlargement: true })
-      .webp({ quality: 90, effort: 6 })
-      .toFile(filepath);
-  } catch (e) {
-    // Fallback: save original
-    const fallbackName = uniqueSuffix + path.extname(originalName);
-    const fallbackPath = path.join(uploadsDir, fallbackName);
-    fs.writeFileSync(fallbackPath, buffer);
-    return '/uploads/' + fallbackName;
+// Store the uploaded photo exactly as received. No resize, crop, or re-encode.
+async function processAndSaveImage(file) {
+  const buffer = file && file.buffer ? file.buffer : file;
+  if (!buffer || !buffer.length) {
+    throw new Error('Invalid or empty image file');
   }
-
+  const originalName = file && file.originalname ? file.originalname : '';
+  const ext = path.extname(originalName).toLowerCase();
+  const safeExt = ORIGINAL_IMAGE_EXTS.has(ext) ? ext : '.png';
+  const filename = `${Date.now()}-${Math.round(Math.random() * 1e9)}${safeExt}`;
+  fs.writeFileSync(path.join(uploadsDir, filename), buffer);
   return '/uploads/' + filename;
+}
+
+// Reference-counted upload cleanup: only delete if no product or category still references it
+function safeDeleteUpload(imagePath) {
+  if (!imagePath || typeof imagePath !== 'string' || !imagePath.startsWith('/uploads/')) return;
+  const resolved = path.resolve(__dirname, '.' + imagePath);
+  if (!resolved.startsWith(path.resolve(uploadsDir) + path.sep)) return;
+
+  const prodRef = db.prepare('SELECT COUNT(*) as cnt FROM product_images WHERE image_path = ?').get(imagePath)?.cnt || 0;
+  const catRef = db.prepare('SELECT COUNT(*) as cnt FROM categories WHERE image = ?').get(imagePath)?.cnt || 0;
+  if (prodRef === 0 && catRef === 0) {
+    try {
+      if (fs.existsSync(resolved)) fs.unlinkSync(resolved);
+    } catch (e) {
+      console.warn('Could not delete unused upload:', imagePath, e.message);
+    }
+  }
+}
+
+function sanitizeHexColor(val, fallback = null) {
+  if (!val || typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
+function parseImageScale(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  const unit = n > 3 ? n / 100 : n;
+  return Math.min(1.6, Math.max(0.6, Math.round(unit * 100) / 100));
 }
 
 // ============================================================
@@ -140,7 +459,7 @@ function requireAuth(req, res, next) {
 // HELPER: Slugify
 // ============================================================
 function slugify(text) {
-  return text.toString().toLowerCase()
+  return String(text || '').toLowerCase()
     .replace(/\s+/g, '-')
     .replace(/[^\w\-]+/g, '')
     .replace(/\-\-+/g, '-')
@@ -151,20 +470,26 @@ function slugify(text) {
 // ============================================================
 // AUTH ROUTES
 // ============================================================
-app.post('/api/admin/login', (req, res) => {
-  const { username, password } = req.body;
-  const user = db.prepare('SELECT * FROM admin_users WHERE username = ?').get(username);
-  if (!user || !bcrypt.compareSync(password, user.password)) {
+app.post('/api/admin/login', loginLimiter, (req, res) => {
+  const { username, password } = req.body || {};
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Username and password are required' });
+  }
+  const user = db.prepare('SELECT * FROM admin_users WHERE username = ?').get(String(username).trim());
+  if (!user || !bcrypt.compareSync(String(password), user.password)) {
     return res.status(401).json({ error: 'Invalid credentials' });
   }
+  loginLimiter.resetKey(req);
   req.session.adminId = user.id;
   req.session.adminUsername = user.username;
   res.json({ success: true, username: user.username });
 });
 
 app.post('/api/admin/logout', (req, res) => {
-  req.session.destroy();
-  res.json({ success: true });
+  req.session.destroy(() => {
+    res.clearCookie('in.sid');
+    res.json({ success: true });
+  });
 });
 
 app.get('/api/admin/check', (req, res) => {
@@ -175,12 +500,18 @@ app.get('/api/admin/check', (req, res) => {
 });
 
 app.put('/api/admin/change-password', requireAuth, (req, res) => {
-  const { currentPassword, newPassword } = req.body;
+  const { currentPassword, newPassword } = req.body || {};
+  if (!currentPassword || !newPassword) {
+    return res.status(400).json({ error: 'Current and new passwords are required' });
+  }
+  if (String(newPassword).length < 8) {
+    return res.status(400).json({ error: 'New password must be at least 8 characters long' });
+  }
   const user = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(req.session.adminId);
-  if (!bcrypt.compareSync(currentPassword, user.password)) {
+  if (!user || !bcrypt.compareSync(String(currentPassword), user.password)) {
     return res.status(400).json({ error: 'Current password is incorrect' });
   }
-  const hash = bcrypt.hashSync(newPassword, 10);
+  const hash = bcrypt.hashSync(String(newPassword), 10);
   db.prepare('UPDATE admin_users SET password = ? WHERE id = ?').run(hash, req.session.adminId);
   res.json({ success: true });
 });
@@ -196,9 +527,9 @@ app.get('/api/categories', (req, res) => {
   const categories = db.prepare(`
     SELECT c.*,
       (SELECT pi.image_path FROM products p2
-       LEFT JOIN product_images pi ON p2.id = pi.product_id AND pi.is_primary = 1
+       LEFT JOIN product_images pi ON p2.id = pi.product_id
        WHERE p2.category_id = c.id
-       ORDER BY p2.sort_order LIMIT 1) as preview_image
+       ORDER BY p2.sort_order ASC, pi.is_primary DESC, pi.sort_order ASC, pi.id ASC LIMIT 1) as preview_image
     FROM categories c
     ORDER BY c.sort_order, c.name
   `).all();
@@ -211,6 +542,7 @@ app.get('/api/categories', (req, res) => {
       const flvCount = db.prepare('SELECT COUNT(*) as cnt FROM product_flavors WHERE product_id = ?').get(p.id).cnt;
       count += flvCount > 1 ? flvCount : 1;
     }
+    cat.base_product_count = prods.length;
     cat.product_count = prods.length > 0 ? count : 0;
   }
 
@@ -233,7 +565,8 @@ app.get('/api/categories/:idOrSlug', (req, res) => {
   const products = db.prepare(`
     SELECT p.*,
       (SELECT pi.image_path FROM product_images pi
-       WHERE pi.product_id = p.id AND pi.is_primary = 1 LIMIT 1) as primary_image,
+       WHERE pi.product_id = p.id
+       ORDER BY pi.is_primary DESC, pi.sort_order ASC, pi.id ASC LIMIT 1) as primary_image,
       (SELECT GROUP_CONCAT(pf.flavor_name, ', ') FROM product_flavors pf
        WHERE pf.product_id = p.id) as flavor_list
     FROM products p
@@ -244,24 +577,28 @@ app.get('/api/categories/:idOrSlug', (req, res) => {
   const consolidatedProducts = [];
   for (const product of products) {
     const images = db.prepare(
-      'SELECT id, image_path, is_primary, sort_order FROM product_images WHERE product_id = ? ORDER BY sort_order, id'
+      'SELECT id, image_path, is_primary, sort_order, display_scale FROM product_images WHERE product_id = ? ORDER BY sort_order, id'
     ).all(product.id);
     const flavors = db.prepare(
       'SELECT id, flavor_name, color_code FROM product_flavors WHERE product_id = ? ORDER BY rowid'
     ).all(product.id);
 
     flavors.forEach((f, idx) => {
-      f.image_path = images[idx] ? images[idx].image_path : product.primary_image;
+      if (flavors.length === 1) {
+        f.image_path = product.primary_image || (images[0] ? images[0].image_path : null);
+      } else {
+        f.image_path = images[idx] ? images[idx].image_path : product.primary_image;
+      }
     });
 
     consolidatedProducts.push({
       ...product,
-      images: images,
+      images,
       display_name: product.name,
       flavor_name: flavors[0] ? flavors[0].flavor_name : null,
       flavor_color: flavors[0] ? flavors[0].color_code : null,
       flavor_count: flavors.length,
-      flavors: flavors
+      flavors
     });
   }
 
@@ -276,16 +613,20 @@ app.get('/api/categories/:idOrSlug', (req, res) => {
 app.post('/api/admin/categories', requireAuth, upload.single('image'), async (req, res) => {
   try {
     const { name, description, sort_order } = req.body;
-    const slug = slugify(name);
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ error: 'Category name is required' });
+    }
+    const cleanName = String(name).trim();
+    const slug = slugify(cleanName);
     let image = null;
 
     if (req.file) {
-      image = await processAndSaveImage(req.file.buffer, req.file.originalname);
+      image = await processAndSaveImage(req.file);
     }
 
     const result = db.prepare(
       'INSERT INTO categories (name, slug, image, description, sort_order) VALUES (?, ?, ?, ?, ?)'
-    ).run(name, slug, image, description || '', sort_order || 0);
+    ).run(cleanName, slug, image, description || '', parseInt(sort_order, 10) || 0);
 
     res.json({ id: result.lastInsertRowid, slug, success: true });
   } catch (e) {
@@ -295,18 +636,30 @@ app.post('/api/admin/categories', requireAuth, upload.single('image'), async (re
 
 app.put('/api/admin/categories/:id', requireAuth, upload.single('image'), async (req, res) => {
   try {
-    const { name, description, sort_order } = req.body;
-    const slug = slugify(name);
+    const { name, description, sort_order, remove_image } = req.body;
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ error: 'Category name is required' });
+    }
+    const cleanName = String(name).trim();
+    const slug = slugify(cleanName);
+    const existing = db.prepare('SELECT image FROM categories WHERE id = ?').get(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Category not found' });
 
     if (req.file) {
-      const image = await processAndSaveImage(req.file.buffer, req.file.originalname);
+      const image = await processAndSaveImage(req.file);
       db.prepare(
         'UPDATE categories SET name=?, slug=?, image=?, description=?, sort_order=? WHERE id=?'
-      ).run(name, slug, image, description || '', sort_order || 0, req.params.id);
+      ).run(cleanName, slug, image, description || '', parseInt(sort_order, 10) || 0, req.params.id);
+      if (existing.image && existing.image !== image) safeDeleteUpload(existing.image);
+    } else if (remove_image === '1' || remove_image === 'true') {
+      db.prepare(
+        'UPDATE categories SET name=?, slug=?, image=NULL, description=?, sort_order=? WHERE id=?'
+      ).run(cleanName, slug, description || '', parseInt(sort_order, 10) || 0, req.params.id);
+      if (existing.image) safeDeleteUpload(existing.image);
     } else {
       db.prepare(
         'UPDATE categories SET name=?, slug=?, description=?, sort_order=? WHERE id=?'
-      ).run(name, slug, description || '', sort_order || 0, req.params.id);
+      ).run(cleanName, slug, description || '', parseInt(sort_order, 10) || 0, req.params.id);
     }
 
     res.json({ success: true });
@@ -317,26 +670,19 @@ app.put('/api/admin/categories/:id', requireAuth, upload.single('image'), async 
 
 app.delete('/api/admin/categories/:id', requireAuth, (req, res) => {
   try {
-    // Delete product images from disk
     const images = db.prepare(`
       SELECT pi.image_path FROM product_images pi
       INNER JOIN products p ON pi.product_id = p.id
       WHERE p.category_id = ?
     `).all(req.params.id);
 
-    images.forEach(img => {
-      const filePath = path.join(__dirname, img.image_path);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    });
-
-    // Delete category image
     const cat = db.prepare('SELECT image FROM categories WHERE id = ?').get(req.params.id);
-    if (cat && cat.image) {
-      const catPath = path.join(__dirname, cat.image);
-      if (fs.existsSync(catPath)) fs.unlinkSync(catPath);
-    }
 
     db.prepare('DELETE FROM categories WHERE id = ?').run(req.params.id);
+
+    images.forEach(img => safeDeleteUpload(img.image_path));
+    if (cat && cat.image) safeDeleteUpload(cat.image);
+
     res.json({ success: true });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -351,11 +697,12 @@ app.get('/api/products', (req, res) => {
   const cached = getApiCache(cacheKey);
   if (cached) return res.json(cached);
 
-  const { category_id, featured, search, limit } = req.query;
+  const { category_id, featured, hero, search, limit } = req.query;
   let query = `
     SELECT p.*, c.name as category_name, c.slug as category_slug,
       (SELECT pi.image_path FROM product_images pi
-       WHERE pi.product_id = p.id AND pi.is_primary = 1 LIMIT 1) as primary_image,
+       WHERE pi.product_id = p.id
+       ORDER BY pi.is_primary DESC, pi.sort_order ASC, pi.id ASC LIMIT 1) as primary_image,
       (SELECT GROUP_CONCAT(pf.flavor_name, ', ') FROM product_flavors pf
        WHERE pf.product_id = p.id) as flavor_names,
       (SELECT COUNT(*) FROM product_flavors pf
@@ -368,24 +715,33 @@ app.get('/api/products', (req, res) => {
 
   if (category_id) { query += ' AND p.category_id = ?'; params.push(category_id); }
   if (featured === 'true') { query += ' AND (p.is_featured = 1 OR p.is_new = 1 OR UPPER(COALESCE(p.badge_text, "")) = "NEW")'; }
+  if (hero === 'true') { query += ' AND p.is_hero = 1'; }
   if (search) {
-    query += ' AND (p.name LIKE ? OR p.description LIKE ? OR c.name LIKE ?)';
-    params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+    const likeTerm = `%${search}%`;
+    query += ` AND (p.name LIKE ? OR p.description LIKE ? OR p.short_description LIKE ? OR c.name LIKE ?
+      OR EXISTS (SELECT 1 FROM product_flavors pf WHERE pf.product_id = p.id AND pf.flavor_name LIKE ?))`;
+    params.push(likeTerm, likeTerm, likeTerm, likeTerm, likeTerm);
   }
 
-  if (featured === 'true') {
+  if (hero === 'true') {
+    query += ' ORDER BY p.sort_order, p.name';
+  } else if (featured === 'true') {
     query += ' ORDER BY (CASE WHEN (p.is_new = 1 OR UPPER(COALESCE(p.badge_text, "")) = "NEW") THEN 0 ELSE 1 END), p.sort_order, p.name';
   } else {
     query += ' ORDER BY p.sort_order, p.name';
   }
-  if (limit) { query += ' LIMIT ?'; params.push(parseInt(limit)); }
+  if (limit) { query += ' LIMIT ?'; params.push(Math.max(1, parseInt(limit, 10) || 20)); }
 
   const products = db.prepare(query).all(...params);
   for (const p of products) {
-    p.images = db.prepare('SELECT id, image_path, is_primary, sort_order FROM product_images WHERE product_id = ? ORDER BY sort_order, id').all(p.id);
+    p.images = db.prepare('SELECT id, image_path, is_primary, sort_order, display_scale FROM product_images WHERE product_id = ? ORDER BY sort_order, id').all(p.id);
     p.flavors = db.prepare('SELECT id, flavor_name, color_code FROM product_flavors WHERE product_id = ? ORDER BY rowid').all(p.id);
     p.flavors.forEach((f, idx) => {
-      f.image_path = p.images[idx] ? p.images[idx].image_path : p.primary_image;
+      if (p.flavors.length === 1) {
+        f.image_path = p.primary_image || (p.images[0] ? p.images[0].image_path : null);
+      } else {
+        f.image_path = p.images[idx] ? p.images[idx].image_path : p.primary_image;
+      }
     });
   }
 
@@ -394,7 +750,8 @@ app.get('/api/products', (req, res) => {
 });
 
 app.get('/api/products/:idOrSlug', (req, res) => {
-  const param = req.params.idOrSlug;
+  const rawParam = req.params.idOrSlug;
+  const param = LEGACY_PRODUCT_ALIASES[String(rawParam).toLowerCase()] || rawParam;
   const cacheKey = `product_${param}`;
   const cached = getApiCache(cacheKey);
   if (cached) return res.json(cached);
@@ -422,19 +779,25 @@ app.get('/api/products/:idOrSlug', (req, res) => {
 
   // Related products (same category, excluding current)
   product.related = db.prepare(`
-    SELECT p.*,
+    SELECT p.*, c.name as category_name, c.slug as category_slug,
       (SELECT pi.image_path FROM product_images pi
-       WHERE pi.product_id = p.id AND pi.is_primary = 1 LIMIT 1) as primary_image
+       WHERE pi.product_id = p.id
+       ORDER BY pi.is_primary DESC, pi.sort_order ASC, pi.id ASC LIMIT 1) as primary_image
     FROM products p
+    LEFT JOIN categories c ON p.category_id = c.id
     WHERE p.category_id = ? AND p.id != ?
-    ORDER BY RANDOM() LIMIT 4
+    ORDER BY p.sort_order, p.id LIMIT 4
   `).all(product.category_id, product.id);
 
   for (const rel of product.related) {
-    rel.images = db.prepare('SELECT id, image_path, is_primary, sort_order FROM product_images WHERE product_id = ? ORDER BY sort_order, id').all(rel.id);
+    rel.images = db.prepare('SELECT id, image_path, is_primary, sort_order, display_scale FROM product_images WHERE product_id = ? ORDER BY sort_order, id').all(rel.id);
     rel.flavors = db.prepare('SELECT id, flavor_name, color_code FROM product_flavors WHERE product_id = ? ORDER BY rowid').all(rel.id);
     rel.flavors.forEach((f, idx) => {
-      f.image_path = rel.images[idx] ? rel.images[idx].image_path : rel.primary_image;
+      if (rel.flavors.length === 1) {
+        f.image_path = rel.primary_image || (rel.images[0] ? rel.images[0].image_path : null);
+      } else {
+        f.image_path = rel.images[idx] ? rel.images[idx].image_path : rel.primary_image;
+      }
     });
   }
 
@@ -445,155 +808,290 @@ app.get('/api/products/:idOrSlug', (req, res) => {
 // ============================================================
 // PRODUCT ROUTES - ADMIN
 // ============================================================
-app.post('/api/admin/products', requireAuth, upload.array('images', 10), async (req, res) => {
+app.post('/api/admin/products', requireAuth, upload.array('images', 15), async (req, res) => {
   try {
     const {
       name, category_id, description, short_description,
       weight, servings, ingredients, usage_instructions,
-      sort_order, is_featured, is_new, badge_text, badge_color, specs, flavors
+      sort_order, is_featured, is_hero, is_new, badge_text, badge_color,
+      specs, flavors, primary_index, image_scales
     } = req.body;
 
-    const slug = slugify(name);
+    if (!name || !String(name).trim() || !category_id) {
+      return res.status(400).json({ error: 'Product name and category are required' });
+    }
 
-    const result = db.prepare(`
-      INSERT INTO products (name, slug, category_id, description, short_description,
-        weight, servings, ingredients, usage_instructions, sort_order, is_featured, is_new, badge_text, badge_color)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      name, slug, category_id, description || '', short_description || '',
-      weight || '', servings || '', ingredients || '', usage_instructions || '',
-      sort_order || 0, is_featured ? 1 : 0, (is_new === '1' || is_new === 1 || is_new === true || is_new === 'true') ? 1 : 0,
-      badge_text || null, badge_color || null
-    );
+    const cleanName = String(name).trim();
+    const slug = slugify(cleanName);
+    const cleanBadgeColor = sanitizeHexColor(badge_color, null);
 
-    const productId = result.lastInsertRowid;
-
-    // Process and save images
+    // Save uploaded photos before the synchronous database write
+    const savedNewPaths = [];
     if (req.files && req.files.length > 0) {
-      const insertImage = db.prepare(
-        'INSERT INTO product_images (product_id, image_path, is_primary, sort_order) VALUES (?, ?, ?, ?)'
-      );
-      for (let i = 0; i < req.files.length; i++) {
-        const imagePath = await processAndSaveImage(req.files[i].buffer, req.files[i].originalname);
-        insertImage.run(productId, imagePath, i === 0 ? 1 : 0, i);
+      for (const file of req.files) {
+        savedNewPaths.push(await processAndSaveImage(file));
       }
     }
 
-    // Specs
-    if (specs) {
-      const specsArr = JSON.parse(specs);
-      const insertSpec = db.prepare(
-        'INSERT INTO product_specs (product_id, spec_name, spec_value, sort_order) VALUES (?, ?, ?, ?)'
-      );
-      specsArr.forEach((spec, i) => {
-        if (spec.name && spec.value) insertSpec.run(productId, spec.name, spec.value, i);
-      });
-    }
+    const specsArr = specs ? JSON.parse(specs) : [];
+    const flavorsArr = flavors ? JSON.parse(flavors) : [];
+    const primaryIdx = Math.max(0, parseInt(primary_index, 10) || 0);
 
-    // Flavors
-    if (flavors) {
-      const flavorsArr = JSON.parse(flavors);
-      const insertFlavor = db.prepare(
-        'INSERT INTO product_flavors (product_id, flavor_name, color_code) VALUES (?, ?, ?)'
+    const createTx = db.transaction(() => {
+      const result = db.prepare(`
+        INSERT INTO products (name, slug, category_id, description, short_description,
+          weight, servings, ingredients, usage_instructions, sort_order, is_featured, is_hero, is_new, badge_text, badge_color)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        cleanName, slug, category_id, description || '', short_description || '',
+        weight || '', servings || '', ingredients || '', usage_instructions || '',
+        parseInt(sort_order, 10) || 0,
+        (is_featured === '1' || is_featured === 1 || is_featured === true || is_featured === 'true') ? 1 : 0,
+        (is_hero === '1' || is_hero === 1 || is_hero === true || is_hero === 'true') ? 1 : 0,
+        (is_new === '1' || is_new === 1 || is_new === true || is_new === 'true') ? 1 : 0,
+        badge_text ? String(badge_text).trim() : null,
+        cleanBadgeColor
       );
-      flavorsArr.forEach(flavor => {
-        if (flavor.name) insertFlavor.run(productId, flavor.name, flavor.color || '#10b981');
-      });
-    }
 
+      const productId = result.lastInsertRowid;
+
+      if (savedNewPaths.length > 0) {
+        const effectivePrimary = primaryIdx < savedNewPaths.length ? primaryIdx : 0;
+        let createScales = [];
+        try { createScales = JSON.parse(image_scales || '[]'); } catch (e) { createScales = []; }
+        const insertImage = db.prepare(
+          'INSERT INTO product_images (product_id, image_path, is_primary, sort_order, display_scale) VALUES (?, ?, ?, ?, ?)'
+        );
+        savedNewPaths.forEach((imgPath, i) => {
+          insertImage.run(productId, imgPath, i === effectivePrimary ? 1 : 0, i, parseImageScale(createScales[i]));
+        });
+      }
+
+      if (Array.isArray(specsArr) && specsArr.length > 0) {
+        const insertSpec = db.prepare(
+          'INSERT INTO product_specs (product_id, spec_name, spec_value, sort_order) VALUES (?, ?, ?, ?)'
+        );
+        specsArr.forEach((spec, i) => {
+          if (spec && spec.name && spec.value) {
+            insertSpec.run(productId, String(spec.name).trim(), String(spec.value).trim(), i);
+          }
+        });
+      }
+
+      if (Array.isArray(flavorsArr) && flavorsArr.length > 0) {
+        const insertFlavor = db.prepare(
+          'INSERT INTO product_flavors (product_id, flavor_name, color_code) VALUES (?, ?, ?)'
+        );
+        flavorsArr.forEach(flavor => {
+          if (flavor && flavor.name) {
+            insertFlavor.run(
+              productId,
+              String(flavor.name).trim(),
+              sanitizeHexColor(flavor.color, '#10b981')
+            );
+          }
+        });
+      }
+
+      return productId;
+    });
+
+    const productId = createTx();
     res.json({ id: productId, slug, success: true });
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
 
-app.put('/api/admin/products/:id', requireAuth, upload.array('images', 10), async (req, res) => {
+app.put('/api/admin/products/:id', requireAuth, upload.array('images', 15), async (req, res) => {
   try {
+    const productId = req.params.id;
+    const existingProd = db.prepare('SELECT id FROM products WHERE id = ?').get(productId);
+    if (!existingProd) return res.status(404).json({ error: 'Product not found' });
+
     const {
       name, category_id, description, short_description,
       weight, servings, ingredients, usage_instructions,
-      sort_order, is_featured, is_new, badge_text, badge_color, specs, flavors, keep_images
+      sort_order, is_featured, is_hero, is_new, badge_text, badge_color,
+      specs, flavors, keep_images, image_order, primary_index
     } = req.body;
 
-    const slug = slugify(name);
-
-    db.prepare(`
-      UPDATE products SET name=?, slug=?, category_id=?, description=?, short_description=?,
-        weight=?, servings=?, ingredients=?, usage_instructions=?, sort_order=?, is_featured=?,
-        is_new=?, badge_text=?, badge_color=?
-      WHERE id=?
-    `).run(
-      name, slug, category_id, description || '', short_description || '',
-      weight || '', servings || '', ingredients || '', usage_instructions || '',
-      sort_order || 0, is_featured ? 1 : 0, (is_new === '1' || is_new === 1 || is_new === true || is_new === 'true') ? 1 : 0,
-      badge_text || null, badge_color || null, req.params.id
-    );
-
-    // Handle images
-    if (keep_images !== undefined) {
-      const keepIds = JSON.parse(keep_images || '[]');
-      // Get images to delete
-      let imagesToDelete;
-      if (keepIds.length > 0) {
-        imagesToDelete = db.prepare(
-          `SELECT image_path FROM product_images WHERE product_id = ? AND id NOT IN (${keepIds.map(() => '?').join(',')})`
-        ).all(req.params.id, ...keepIds);
-        db.prepare(
-          `DELETE FROM product_images WHERE product_id = ? AND id NOT IN (${keepIds.map(() => '?').join(',')})`
-        ).run(req.params.id, ...keepIds);
-      } else {
-        imagesToDelete = db.prepare('SELECT image_path FROM product_images WHERE product_id = ?').all(req.params.id);
-        db.prepare('DELETE FROM product_images WHERE product_id = ?').run(req.params.id);
-      }
-      // Delete files
-      imagesToDelete.forEach(img => {
-        const filePath = path.join(__dirname, img.image_path);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      });
+    if (!name || !String(name).trim() || !category_id) {
+      return res.status(400).json({ error: 'Product name and category are required' });
     }
 
-    // Add new images
+    const cleanName = String(name).trim();
+    const slug = slugify(cleanName);
+    const cleanBadgeColor = sanitizeHexColor(badge_color, null);
+
+    // Save uploaded photos before the synchronous database write
+    const savedNewPaths = [];
     if (req.files && req.files.length > 0) {
-      const existingCount = db.prepare(
-        'SELECT COUNT(*) as count FROM product_images WHERE product_id = ?'
-      ).get(req.params.id).count;
+      for (const file of req.files) {
+        savedNewPaths.push(await processAndSaveImage(file));
+      }
+    }
 
-      const insertImage = db.prepare(
-        'INSERT INTO product_images (product_id, image_path, is_primary, sort_order) VALUES (?, ?, ?, ?)'
+    const removedPaths = [];
+
+    const updateTx = db.transaction(() => {
+      db.prepare(`
+        UPDATE products SET name=?, slug=?, category_id=?, description=?, short_description=?,
+          weight=?, servings=?, ingredients=?, usage_instructions=?, sort_order=?, is_featured=?,
+          is_hero=?, is_new=?, badge_text=?, badge_color=?
+        WHERE id=?
+      `).run(
+        cleanName, slug, category_id, description || '', short_description || '',
+        weight || '', servings || '', ingredients || '', usage_instructions || '',
+        parseInt(sort_order, 10) || 0,
+        (is_featured === '1' || is_featured === 1 || is_featured === true || is_featured === 'true') ? 1 : 0,
+        (is_hero === '1' || is_hero === 1 || is_hero === true || is_hero === 'true') ? 1 : 0,
+        (is_new === '1' || is_new === 1 || is_new === true || is_new === 'true') ? 1 : 0,
+        badge_text ? String(badge_text).trim() : null,
+        cleanBadgeColor,
+        productId
       );
-      for (let i = 0; i < req.files.length; i++) {
-        const imagePath = await processAndSaveImage(req.files[i].buffer, req.files[i].originalname);
-        insertImage.run(req.params.id, imagePath, existingCount === 0 && i === 0 ? 1 : 0, existingCount + i);
-      }
-    }
 
-    // Update specs
-    if (specs !== undefined) {
-      db.prepare('DELETE FROM product_specs WHERE product_id = ?').run(req.params.id);
-      if (specs) {
-        const specsArr = JSON.parse(specs);
-        const insertSpec = db.prepare(
-          'INSERT INTO product_specs (product_id, spec_name, spec_value, sort_order) VALUES (?, ?, ?, ?)'
+      // Handle image updates + unified reordering
+      if (image_order !== undefined || keep_images !== undefined || savedNewPaths.length > 0) {
+        const currentImages = db.prepare(
+          'SELECT id, image_path, is_primary, sort_order, display_scale FROM product_images WHERE product_id = ? ORDER BY sort_order, id'
+        ).all(productId);
+        const currentById = new Map(currentImages.map(img => [Number(img.id), img]));
+
+        let finalImageList = [];
+
+        if (image_order !== undefined) {
+          const orderSpec = JSON.parse(image_order || '[]');
+          const usedExistingIds = new Set();
+          const usedNewIdx = new Set();
+
+          orderSpec.forEach(item => {
+            if (item && item.type === 'existing') {
+              const idNum = Number(item.id);
+              const found = currentById.get(idNum);
+              if (found && !usedExistingIds.has(idNum)) {
+                usedExistingIds.add(idNum);
+                finalImageList.push({
+                  existingId: idNum,
+                  image_path: found.image_path,
+                  wasPrimary: !!found.is_primary,
+                  scale: parseImageScale(item.scale != null ? item.scale : found.display_scale)
+                });
+              }
+            } else if (item && item.type === 'new') {
+              const idx = Number(item.index);
+              if (idx >= 0 && idx < savedNewPaths.length && !usedNewIdx.has(idx)) {
+                usedNewIdx.add(idx);
+                finalImageList.push({
+                  existingId: null,
+                  image_path: savedNewPaths[idx],
+                  wasPrimary: false,
+                  scale: parseImageScale(item.scale)
+                });
+              }
+            }
+          });
+
+          // Append any uploaded files not explicitly listed in image_order
+          savedNewPaths.forEach((p, idx) => {
+            if (!usedNewIdx.has(idx)) {
+              finalImageList.push({ existingId: null, image_path: p, wasPrimary: false, scale: 1 });
+            }
+          });
+        } else {
+          // Legacy fallback: keep_images + append new uploads
+          const keepIds = keep_images !== undefined
+            ? new Set(JSON.parse(keep_images || '[]').map(Number))
+            : new Set(currentImages.map(img => Number(img.id)));
+
+          currentImages.forEach(img => {
+            if (keepIds.has(Number(img.id))) {
+              finalImageList.push({
+                existingId: Number(img.id),
+                image_path: img.image_path,
+                wasPrimary: !!img.is_primary,
+                scale: parseImageScale(img.display_scale)
+              });
+            }
+          });
+          savedNewPaths.forEach(p => {
+            finalImageList.push({ existingId: null, image_path: p, wasPrimary: false, scale: 1 });
+          });
+        }
+
+        // Determine deleted image paths for post-transaction cleanup
+        const retainedPaths = new Set(finalImageList.map(i => i.image_path));
+        currentImages.forEach(img => {
+          if (!retainedPaths.has(img.image_path)) {
+            removedPaths.push(img.image_path);
+          }
+        });
+
+        // Determine primary image index (guaranteed valid if finalImageList.length > 0)
+        let targetPrimaryIdx = -1;
+        if (primary_index !== undefined && primary_index !== '') {
+          const parsedPrimary = parseInt(primary_index, 10);
+          if (!isNaN(parsedPrimary) && parsedPrimary >= 0 && parsedPrimary < finalImageList.length) {
+            targetPrimaryIdx = parsedPrimary;
+          }
+        }
+        if (targetPrimaryIdx === -1) {
+          targetPrimaryIdx = finalImageList.findIndex(item => item.wasPrimary);
+        }
+        if (targetPrimaryIdx === -1 && finalImageList.length > 0) {
+          targetPrimaryIdx = 0;
+        }
+
+        // Replace product_images cleanly in exact sort_order 0..N-1
+        db.prepare('DELETE FROM product_images WHERE product_id = ?').run(productId);
+        const insertImg = db.prepare(
+          'INSERT INTO product_images (product_id, image_path, is_primary, sort_order, display_scale) VALUES (?, ?, ?, ?, ?)'
         );
-        specsArr.forEach((spec, i) => {
-          if (spec.name && spec.value) insertSpec.run(req.params.id, spec.name, spec.value, i);
+        finalImageList.forEach((item, idx) => {
+          insertImg.run(productId, item.image_path, idx === targetPrimaryIdx ? 1 : 0, idx, parseImageScale(item.scale));
         });
       }
-    }
 
-    // Update flavors
-    if (flavors !== undefined) {
-      db.prepare('DELETE FROM product_flavors WHERE product_id = ?').run(req.params.id);
-      if (flavors) {
-        const flavorsArr = JSON.parse(flavors);
-        const insertFlavor = db.prepare(
-          'INSERT INTO product_flavors (product_id, flavor_name, color_code) VALUES (?, ?, ?)'
-        );
-        flavorsArr.forEach(flavor => {
-          if (flavor.name) insertFlavor.run(req.params.id, flavor.name, flavor.color || '#10b981');
-        });
+      // Update specs
+      if (specs !== undefined) {
+        db.prepare('DELETE FROM product_specs WHERE product_id = ?').run(productId);
+        if (specs) {
+          const specsArr = JSON.parse(specs);
+          const insertSpec = db.prepare(
+            'INSERT INTO product_specs (product_id, spec_name, spec_value, sort_order) VALUES (?, ?, ?, ?)'
+          );
+          specsArr.forEach((spec, i) => {
+            if (spec && spec.name && spec.value) {
+              insertSpec.run(productId, String(spec.name).trim(), String(spec.value).trim(), i);
+            }
+          });
+        }
       }
-    }
+
+      // Update flavors
+      if (flavors !== undefined) {
+        db.prepare('DELETE FROM product_flavors WHERE product_id = ?').run(productId);
+        if (flavors) {
+          const flavorsArr = JSON.parse(flavors);
+          const insertFlavor = db.prepare(
+            'INSERT INTO product_flavors (product_id, flavor_name, color_code) VALUES (?, ?, ?)'
+          );
+          flavorsArr.forEach(flavor => {
+            if (flavor && flavor.name) {
+              insertFlavor.run(
+                productId,
+                String(flavor.name).trim(),
+                sanitizeHexColor(flavor.color, '#10b981')
+              );
+            }
+          });
+        }
+      }
+    });
+
+    updateTx();
+    removedPaths.forEach(p => safeDeleteUpload(p));
 
     res.json({ success: true });
   } catch (e) {
@@ -602,20 +1100,24 @@ app.put('/api/admin/products/:id', requireAuth, upload.array('images', 10), asyn
 });
 
 app.put('/api/admin/products/:id/primary-image/:imageId', requireAuth, (req, res) => {
-  db.prepare('UPDATE product_images SET is_primary = 0 WHERE product_id = ?').run(req.params.id);
-  db.prepare('UPDATE product_images SET is_primary = 1 WHERE id = ? AND product_id = ?')
-    .run(req.params.imageId, req.params.id);
+  const tx = db.transaction(() => {
+    db.prepare('UPDATE product_images SET is_primary = 0 WHERE product_id = ?').run(req.params.id);
+    const updated = db.prepare('UPDATE product_images SET is_primary = 1 WHERE id = ? AND product_id = ?')
+      .run(req.params.imageId, req.params.id);
+    if (updated.changes === 0) {
+      const first = db.prepare('SELECT id FROM product_images WHERE product_id = ? ORDER BY sort_order, id LIMIT 1').get(req.params.id);
+      if (first) db.prepare('UPDATE product_images SET is_primary = 1 WHERE id = ?').run(first.id);
+    }
+  });
+  tx();
   res.json({ success: true });
 });
 
 app.delete('/api/admin/products/:id', requireAuth, (req, res) => {
   try {
     const images = db.prepare('SELECT image_path FROM product_images WHERE product_id = ?').all(req.params.id);
-    images.forEach(img => {
-      const filePath = path.join(__dirname, img.image_path);
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    });
     db.prepare('DELETE FROM products WHERE id = ?').run(req.params.id);
+    images.forEach(img => safeDeleteUpload(img.image_path));
     res.json({ success: true });
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -634,13 +1136,13 @@ app.get('/api/admin/stats', requireAuth, (req, res) => {
   const unreadInquiries = db.prepare("SELECT COUNT(*) as count FROM inquiries WHERE status = 'unread'").get()?.count || 0;
 
   const recentProducts = db.prepare(`
-    SELECT p.name, p.created_at, c.name as category_name
+    SELECT p.id, p.name, p.created_at, c.name as category_name
     FROM products p LEFT JOIN categories c ON p.category_id = c.id
     ORDER BY p.created_at DESC LIMIT 5
   `).all();
 
   const recentInquiries = db.prepare(`
-    SELECT id, name, email, company, created_at, status
+    SELECT id, name, email, phone, company, message, created_at, status
     FROM inquiries
     ORDER BY created_at DESC LIMIT 5
   `).all();
@@ -651,17 +1153,27 @@ app.get('/api/admin/stats', requireAuth, (req, res) => {
 // ============================================================
 // INQUIRIES & MESSAGES
 // ============================================================
-app.post('/api/inquiries', (req, res) => {
+app.post('/api/inquiries', inquiryLimiter, (req, res) => {
   try {
-    const { name, phone, email, company, message } = req.body;
+    const { name, phone, email, company, message } = req.body || {};
     if (!name || !email || !message) {
       return res.status(400).json({ error: 'Name, email, and message are required' });
     }
+    const cleanName = String(name).trim().slice(0, 150);
+    const cleanEmail = String(email).trim().slice(0, 200);
+    const cleanPhone = phone ? String(phone).trim().slice(0, 60) : null;
+    const cleanCompany = company ? String(company).trim().slice(0, 150) : null;
+    const cleanMessage = String(message).trim().slice(0, 5000);
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ error: 'Please provide a valid email address' });
+    }
+
     const stmt = db.prepare(`
       INSERT INTO inquiries (name, phone, email, company, message)
       VALUES (?, ?, ?, ?, ?)
     `);
-    const result = stmt.run(name.trim(), phone?.trim() || null, email.trim(), company?.trim() || null, message.trim());
+    const result = stmt.run(cleanName, cleanPhone, cleanEmail, cleanCompany, cleanMessage);
     res.json({ success: true, id: result.lastInsertRowid });
   } catch (err) {
     console.error('Error saving inquiry:', err);
@@ -675,7 +1187,7 @@ app.get('/api/admin/inquiries', requireAuth, (req, res) => {
 });
 
 app.put('/api/admin/inquiries/:id/status', requireAuth, (req, res) => {
-  const { status } = req.body;
+  const { status } = req.body || {};
   if (!['unread', 'read', 'replied'].includes(status)) {
     return res.status(400).json({ error: 'Invalid status' });
   }
@@ -692,18 +1204,29 @@ app.delete('/api/admin/inquiries/:id', requireAuth, (req, res) => {
 // SITE SETTINGS
 // ============================================================
 app.get('/api/settings', (req, res) => {
+  const cacheKey = 'site_settings';
+  const cached = getApiCache(cacheKey);
+  if (cached) return res.json(cached);
+
   const settings = {};
   db.prepare('SELECT * FROM site_settings').all().forEach(row => {
     settings[row.key] = row.value;
   });
+  setApiCache(cacheKey, settings);
   res.json(settings);
 });
 
 app.put('/api/admin/settings', requireAuth, (req, res) => {
+  const allowedKeys = new Set([
+    'site_name', 'site_tagline', 'site_description',
+    'contact_email', 'contact_phone', 'instagram', 'facebook', 'twitter'
+  ]);
   const upsert = db.prepare('INSERT OR REPLACE INTO site_settings (key, value) VALUES (?, ?)');
   const transaction = db.transaction((settings) => {
-    Object.entries(settings).forEach(([key, value]) => {
-      upsert.run(key, value);
+    Object.entries(settings || {}).forEach(([key, value]) => {
+      if (allowedKeys.has(key)) {
+        upsert.run(key, value === null || value === undefined ? '' : String(value).trim());
+      }
     });
   });
   transaction(req.body);
@@ -713,37 +1236,38 @@ app.put('/api/admin/settings', requireAuth, (req, res) => {
 // ============================================================
 // PAGE ROUTES (Serve HTML pages)
 // ============================================================
-const pages = ['products', 'category', 'product', 'about', 'contact'];
-
-pages.forEach(page => {
+const staticPages = ['products', 'about', 'contact'];
+staticPages.forEach(page => {
   app.get(`/${page}`, (req, res) => {
     res.sendFile(path.join(__dirname, 'public', `${page}.html`));
   });
 });
 
 // Admin routes
-app.get('/admin', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'admin', 'index.html'));
-});
-
 app.get('/admin/login', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'admin', 'login.html'));
 });
 
-// Catch all - serve index.html
+// Return JSON 404 for any unmatched /api/* route instead of hanging
+app.all('/api/*', (req, res) => {
+  res.status(404).json({ error: 'API endpoint not found' });
+});
+
+// Catch all - serve index.html for frontend routes
 app.get('*', (req, res) => {
-  if (!req.path.startsWith('/api')) {
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
-  }
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
 // ============================================================
 // ERROR HANDLER
 // ============================================================
 app.use((err, req, res, next) => {
-  console.error('Server error:', err);
+  console.error('Server error:', err.message || err);
   if (err instanceof multer.MulterError) {
     return res.status(400).json({ error: `Upload error: ${err.message}` });
+  }
+  if (err && /Only JPG|Invalid or corrupt image/i.test(err.message || '')) {
+    return res.status(400).json({ error: err.message });
   }
   res.status(500).json({ error: 'Internal server error' });
 });
@@ -753,7 +1277,6 @@ app.use((err, req, res, next) => {
 // ============================================================
 async function startServer() {
   db = await createDatabase();
-  db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
 
   // Create tables
@@ -781,16 +1304,13 @@ async function startServer() {
       usage_instructions TEXT,
       sort_order INTEGER DEFAULT 0,
       is_featured BOOLEAN DEFAULT 0,
+      is_hero INTEGER DEFAULT 0,
       is_new BOOLEAN DEFAULT 0,
       badge_text TEXT,
       badge_color TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
     );
-
-    -- Ensure badge columns exist on existing databases
-    BEGIN;
-    COMMIT;
 
     CREATE TABLE IF NOT EXISTS product_specs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -815,6 +1335,7 @@ async function startServer() {
       image_path TEXT NOT NULL,
       is_primary BOOLEAN DEFAULT 0,
       sort_order INTEGER DEFAULT 0,
+      display_scale REAL DEFAULT 1,
       FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
     );
 
@@ -846,6 +1367,11 @@ async function startServer() {
   try { db.exec('ALTER TABLE products ADD COLUMN is_new BOOLEAN DEFAULT 0;'); } catch (e) {}
   try { db.exec('ALTER TABLE products ADD COLUMN badge_text TEXT;'); } catch (e) {}
   try { db.exec('ALTER TABLE products ADD COLUMN badge_color TEXT;'); } catch (e) {}
+  try {
+    db.exec('ALTER TABLE products ADD COLUMN is_hero INTEGER DEFAULT 0');
+    db.exec('UPDATE products SET is_hero = 1 WHERE is_featured = 1');
+  } catch (e) {}
+  try { db.exec('ALTER TABLE product_images ADD COLUMN display_scale REAL DEFAULT 1'); } catch (e) {}
 
   // High performance SQLite indexes
   db.exec(`
@@ -860,46 +1386,48 @@ async function startServer() {
     CREATE INDEX IF NOT EXISTS idx_inquiries_created ON inquiries(created_at);
   `);
 
-  // Create default admin user
+  try { db.exec('CREATE INDEX IF NOT EXISTS idx_products_hero ON products(is_hero)'); } catch (e) {}
+
+  // Create default admin user only on initial setup
   const adminExists = db.prepare('SELECT id FROM admin_users WHERE username = ?').get('admin');
   if (!adminExists) {
-    const hash = bcrypt.hashSync('admin123', 10);
+    const initialPass = process.env.ADMIN_INITIAL_PASSWORD || 'admin123';
+    const hash = bcrypt.hashSync(initialPass, 10);
     db.prepare('INSERT INTO admin_users (username, password) VALUES (?, ?)').run('admin', hash);
-    console.log('✅ Default admin created: admin / admin123');
+    console.log('Initialized admin account (username: admin). Please change the default password in Settings.');
   }
 
   // Default site settings
   const defaultSettings = {
     site_name: 'Island Nutrition',
     site_tagline: 'Fuel Your Paradise',
-    site_description: 'Quality supplements crafted for peak performance. Fuel your paradise with the finest quality ingredients.',
-    contact_email: 'info@islandnutrition.com',
-    contact_phone: '+1 (555) 123-4567',
-    instagram: '#',
-    facebook: '#',
-    twitter: '#'
+    site_description: 'Quality supplements crafted in Sweden for peak performance. Fuel your paradise with lab-tested, Halal-suitable sports nutrition.',
+    contact_email: 'info@island-nutrition.co',
+    contact_phone: '',
+    instagram: '',
+    facebook: '',
+    twitter: ''
   };
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)');
-  Object.entries(defaultSettings).forEach(([key, value]) => {
-    insertSetting.run(key, value);
+  const seedSettingsTx = db.transaction(() => {
+    Object.entries(defaultSettings).forEach(([key, value]) => {
+      insertSetting.run(key, value);
+    });
   });
+  seedSettingsTx();
 
   // Seed sample products & categories if empty
   await seedInitialData(db);
 
   app.listen(PORT, () => {
     console.log('');
-    console.log('  🌴 ══════════════════════════════════════════ 🌴');
-    console.log('  ║                                              ║');
-    console.log(`  ║   Island Nutrition Server                     ║`);
-    console.log(`  ║   Running on http://localhost:${PORT}             ║`);
-    console.log('  ║                                              ║');
-    console.log('  🌴 ══════════════════════════════════════════ 🌴');
-    console.log('');
-    console.log(`  🌐 Website:     http://localhost:${PORT}`);
-    console.log(`  🔐 Admin Panel: http://localhost:${PORT}/admin/login.html`);
-    console.log('  📋 Default login: admin / admin123');
+    console.log('  ================================================');
+    console.log('   Island Nutrition Server');
+    console.log(`   Running on http://localhost:${PORT}`);
+    console.log('  ================================================');
+    console.log(`  Website:     http://localhost:${PORT}`);
+    console.log(`  Admin Panel: http://localhost:${PORT}/admin/login.html`);
     console.log('');
   });
 }

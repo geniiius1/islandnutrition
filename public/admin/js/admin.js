@@ -3,10 +3,15 @@
    ============================================================ */
 
 // ===== STATE =====
+const VALID_ADMIN_PAGES = ['dashboard', 'categories', 'products', 'inquiries', 'settings'];
 let currentPage = 'dashboard';
 let categories = [];
 let products = [];
-let editingItem = null;
+let newProductFiles = [];
+let removeCategoryImage = false;
+let allInquiries = [];
+let currentInquiryFilter = 'all';
+let adminToastTimer = null;
 
 // ===== HELPER: Check if currently on the login page =====
 function isLoginPage() {
@@ -18,21 +23,91 @@ function isLoginPage() {
   );
 }
 
+function getPageFromHash() {
+  const raw = (window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
+  return VALID_ADMIN_PAGES.includes(raw) ? raw : 'dashboard';
+}
+
+// Broadcast cache invalidation to open showroom tabs immediately
+function invalidateShowroomCache() {
+  try {
+    localStorage.setItem('in_cache_bust', String(Date.now()));
+  } catch (_) {}
+  try {
+    Object.keys(sessionStorage).forEach(k => {
+      if (k.startsWith('in_cache_')) sessionStorage.removeItem(k);
+    });
+  } catch (_) {}
+}
+
 // ===== INITIALIZATION =====
 document.addEventListener('DOMContentLoaded', () => {
+  syncAdminTheme();
+  const themeBtn = document.getElementById('admin-theme-btn');
+  if (themeBtn) themeBtn.addEventListener('click', toggleAdminTheme);
+
   if (isLoginPage()) {
     checkLoginAuth();
   } else {
-    checkAuth();
     initSidebar();
+    initGlobalAdminListeners();
+    checkAuth();
   }
 });
 
+function currentAdminTheme() {
+  const theme = document.documentElement.getAttribute('data-theme');
+  return theme === 'light' ? 'light' : 'dark';
+}
+
+function syncAdminTheme() {
+  const theme = currentAdminTheme();
+  const isDark = theme === 'dark';
+  const btn = document.getElementById('admin-theme-btn');
+  if (btn) {
+    btn.innerHTML = isDark
+      ? '<i class="fa-solid fa-sun"></i>'
+      : '<i class="fa-solid fa-moon"></i>';
+    btn.setAttribute('aria-label', isDark ? 'Switch to light mode' : 'Switch to dark mode');
+    btn.title = isDark ? 'Light mode' : 'Dark mode';
+  }
+  const logo = document.getElementById('admin-logo');
+  if (logo) {
+    logo.src = isDark
+      ? '/assets/images/island-logo-white.png'
+      : '/assets/images/island-logo-black.png';
+  }
+}
+
+function toggleAdminTheme() {
+  const next = currentAdminTheme() === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  try { localStorage.setItem('in_theme', next); } catch (e) {}
+  syncAdminTheme();
+}
+
+function initGlobalAdminListeners() {
+  window.addEventListener('hashchange', () => {
+    const targetPage = getPageFromHash();
+    if (targetPage !== currentPage) {
+      navigateTo(targetPage, false);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      const catModal = document.getElementById('category-modal');
+      if (catModal && catModal.classList.contains('open')) {
+        closeCategoryModal();
+      }
+    }
+  });
+}
+
 // ===== AUTH =====
-// Check auth on admin dashboard: redirect to login if not authenticated
 async function checkAuth() {
   try {
-    const res = await fetch('/api/admin/check');
+    const res = await fetch('/api/admin/check', { cache: 'no-store' });
     const data = await res.json();
     if (!data.authenticated) {
       window.location.href = '/admin/login.html';
@@ -41,7 +116,7 @@ async function checkAuth() {
     const usernameEl = document.getElementById('admin-username');
     if (usernameEl) usernameEl.textContent = data.username;
     fetchInquiriesBadge();
-    navigateTo('dashboard');
+    navigateTo(getPageFromHash(), false);
   } catch {
     window.location.href = '/admin/login.html';
   }
@@ -53,7 +128,7 @@ async function fetchInquiriesBadge() {
     if (stats && stats.unreadInquiries !== undefined) {
       updateInquiriesBadge(stats.unreadInquiries);
     }
-  } catch (err) {
+  } catch (_) {
     // Non-blocking
   }
 }
@@ -70,16 +145,15 @@ function updateInquiriesBadge(count) {
   }
 }
 
-// Check auth on login page: if already logged in, redirect to dashboard; otherwise stay on page!
 async function checkLoginAuth() {
   try {
-    const res = await fetch('/api/admin/check');
+    const res = await fetch('/api/admin/check', { cache: 'no-store' });
     const data = await res.json();
     if (data.authenticated) {
       window.location.href = '/admin/index.html';
     }
   } catch {
-    // If not authenticated or error, stay on login page
+    // Stay on login page
   }
 }
 
@@ -87,8 +161,10 @@ async function handleLogin(e) {
   e.preventDefault();
   const errorEl = document.getElementById('login-error');
   const submitBtn = e.target.querySelector('button[type="submit"]') || document.querySelector('.btn-login');
-  const username = document.getElementById('login-username').value;
+  const username = document.getElementById('login-username').value.trim();
   const password = document.getElementById('login-password').value;
+
+  if (errorEl) errorEl.style.display = 'none';
 
   try {
     if (submitBtn) {
@@ -100,7 +176,7 @@ async function handleLogin(e) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Login failed');
     window.location.href = '/admin/index.html';
   } catch (err) {
@@ -116,7 +192,9 @@ async function handleLogin(e) {
 }
 
 async function logout() {
-  await fetch('/api/admin/logout', { method: 'POST' });
+  try {
+    await fetch('/api/admin/logout', { method: 'POST' });
+  } catch (_) {}
   window.location.href = '/admin/login.html';
 }
 
@@ -126,14 +204,14 @@ function initSidebar() {
   const sidebar = document.querySelector('.admin-sidebar');
   const overlay = document.querySelector('.sidebar-overlay');
 
-  if (toggle) {
+  if (toggle && sidebar && overlay) {
     toggle.addEventListener('click', () => {
       sidebar.classList.toggle('open');
       overlay.classList.toggle('open');
     });
   }
 
-  if (overlay) {
+  if (overlay && sidebar) {
     overlay.addEventListener('click', () => {
       sidebar.classList.remove('open');
       overlay.classList.remove('open');
@@ -142,13 +220,18 @@ function initSidebar() {
 }
 
 // ===== NAVIGATION =====
-function navigateTo(page) {
+function navigateTo(page, updateHash = true) {
+  if (!VALID_ADMIN_PAGES.includes(page)) page = 'dashboard';
   currentPage = page;
+
+  if (updateHash && window.location.hash !== `#${page}`) {
+    history.replaceState(null, '', `#${page}`);
+  }
+
   document.querySelectorAll('.sidebar-link').forEach(l => l.classList.remove('active'));
   const activeLink = document.querySelector(`[data-page="${page}"]`);
   if (activeLink) activeLink.classList.add('active');
 
-  // Auto-close mobile sidebar if open
   const sidebar = document.querySelector('.admin-sidebar');
   const overlay = document.querySelector('.sidebar-overlay');
   if (sidebar) sidebar.classList.remove('open');
@@ -159,7 +242,7 @@ function navigateTo(page) {
 
   switch (page) {
     case 'dashboard':
-      if (headerTitle) headerTitle.textContent = 'Dashboard';
+      if (headerTitle) headerTitle.textContent = 'Home';
       loadDashboard(content);
       break;
     case 'categories':
@@ -171,7 +254,7 @@ function navigateTo(page) {
       loadProductsPage(content);
       break;
     case 'inquiries':
-      if (headerTitle) headerTitle.textContent = 'Customer Inquiries';
+      if (headerTitle) headerTitle.textContent = 'Messages';
       loadInquiriesPage(content);
       break;
     case 'settings':
@@ -185,56 +268,46 @@ function navigateTo(page) {
 async function loadDashboard(container) {
   try {
     const stats = await fetchAPI('/api/admin/stats');
+    if (!stats) return;
     if (stats.unreadInquiries !== undefined) {
       updateInquiriesBadge(stats.unreadInquiries);
     }
 
     container.innerHTML = `
-      <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-card-header">
-            <div class="stat-card-icon"><i class="fa-solid fa-folder-open"></i></div>
-          </div>
-          <div class="stat-card-value">${stats.categories}</div>
-          <div class="stat-card-label">Categories</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-card-header">
-            <div class="stat-card-icon"><i class="fa-solid fa-boxes-stacked"></i></div>
-          </div>
-          <div class="stat-card-value">${stats.products}</div>
-          <div class="stat-card-label">Products</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-card-header">
-            <div class="stat-card-icon"><i class="fa-solid fa-palette"></i></div>
-          </div>
-          <div class="stat-card-value">${stats.flavors}</div>
-          <div class="stat-card-label">Flavors</div>
-        </div>
-        <div class="stat-card">
-          <div class="stat-card-header">
-            <div class="stat-card-icon"><i class="fa-solid fa-images"></i></div>
-          </div>
-          <div class="stat-card-value">${stats.images}</div>
-          <div class="stat-card-label">Images</div>
-        </div>
-        <div class="stat-card" style="cursor:pointer;" onclick="navigateTo('inquiries')" title="View All Inquiries">
-          <div class="stat-card-header">
-            <div class="stat-card-icon" style="background:rgba(16, 185, 129, 0.15); color:#10b981;"><i class="fa-solid fa-envelope-open-text"></i></div>
-            ${stats.unreadInquiries > 0 ? `<span class="inquiry-status-pill unread">${stats.unreadInquiries} New</span>` : ''}
-          </div>
-          <div class="stat-card-value">${stats.inquiries || 0}</div>
-          <div class="stat-card-label">Customer Inquiries</div>
-        </div>
+      <p class="page-lead">Pick what you want to do. Products and messages are the two things you will use most.</p>
+      <div class="quick-grid">
+        <button type="button" class="quick-card" onclick="navigateTo('products')">
+          <span class="quick-card-icon"><i class="fa-solid fa-boxes-stacked"></i></span>
+          <span class="quick-card-copy">
+            <strong>Products</strong>
+            <span>${Number(stats.products) || 0} in the catalog. Add one, or change where it shows on the homepage.</span>
+          </span>
+          <i class="fa-solid fa-chevron-right quick-card-go"></i>
+        </button>
+        <button type="button" class="quick-card" onclick="navigateTo('inquiries')">
+          <span class="quick-card-icon"><i class="fa-solid fa-envelope"></i></span>
+          <span class="quick-card-copy">
+            <strong>Messages</strong>
+            <span>${stats.unreadInquiries > 0 ? `${Number(stats.unreadInquiries)} new message${Number(stats.unreadInquiries) === 1 ? '' : 's'} waiting.` : 'No new messages.'}</span>
+          </span>
+          ${stats.unreadInquiries > 0 ? `<span class="inquiry-status-pill unread">${Number(stats.unreadInquiries)} new</span>` : '<i class="fa-solid fa-chevron-right quick-card-go"></i>'}
+        </button>
+        <button type="button" class="quick-card" onclick="navigateTo('categories')">
+          <span class="quick-card-icon"><i class="fa-solid fa-folder-open"></i></span>
+          <span class="quick-card-copy">
+            <strong>Categories</strong>
+            <span>${Number(stats.categories) || 0} groups, such as Whey Protein or Creatine.</span>
+          </span>
+          <i class="fa-solid fa-chevron-right quick-card-go"></i>
+        </button>
       </div>
 
-      <div class="dashboard-split-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(360px, 1fr)); gap:24px;">
+      <div class="dashboard-split-grid">
         <!-- Recent Products -->
         <div class="admin-card">
           <div class="admin-card-header">
             <h3 class="admin-card-title"><i class="fa-solid fa-boxes-stacked" style="margin-right:8px; font-size:0.95rem; color:#a1a1aa;"></i> Recent Products</h3>
-            <button class="btn-admin btn-admin-primary" onclick="navigateTo('products')">View All</button>
+            <button type="button" class="btn-admin btn-admin-primary" onclick="navigateTo('products')">View All</button>
           </div>
           ${stats.recentProducts && stats.recentProducts.length > 0 ? `
             <ul class="activity-list">
@@ -257,10 +330,10 @@ async function loadDashboard(container) {
         <div class="admin-card">
           <div class="admin-card-header">
             <div style="display:flex; align-items:center; gap:8px;">
-              <h3 class="admin-card-title"><i class="fa-solid fa-inbox" style="margin-right:8px; font-size:0.95rem; color:#10b981;"></i> Customer Inquiries</h3>
-              ${stats.unreadInquiries > 0 ? `<span class="inquiry-status-pill unread" style="font-size:0.7rem; padding:2px 8px;">${stats.unreadInquiries} Unread</span>` : ''}
+              <h3 class="admin-card-title"><i class="fa-solid fa-inbox" style="margin-right:8px; font-size:0.95rem; color:#10b981;"></i> Latest messages</h3>
+              ${stats.unreadInquiries > 0 ? `<span class="inquiry-status-pill unread" style="font-size:0.7rem; padding:2px 8px;">${Number(stats.unreadInquiries)} Unread</span>` : ''}
             </div>
-            <button class="btn-admin btn-admin-primary" onclick="navigateTo('inquiries')">View Inbox</button>
+            <button type="button" class="btn-admin btn-admin-primary" onclick="navigateTo('inquiries')">Open messages</button>
           </div>
           ${stats.recentInquiries && stats.recentInquiries.length > 0 ? `
             <ul class="activity-list">
@@ -269,7 +342,7 @@ async function loadDashboard(container) {
                   <span class="activity-dot" style="background:${inq.status === 'unread' ? '#10b981' : '#a1a1aa'}; box-shadow:${inq.status === 'unread' ? '0 0 8px rgba(16,185,129,0.6)' : 'none'};"></span>
                   <span class="activity-text">
                     <strong>${escHTML(inq.name)}</strong>${inq.company ? ` <span class="inquiry-company-tag">${escHTML(inq.company)}</span>` : ''}
-                    <div style="font-size:0.78rem; color:var(--admin-text-muted); margin-top:3px; max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">"${escHTML(inq.message)}"</div>
+                    ${inq.message ? `<div style="font-size:0.78rem; color:var(--admin-text-muted); margin-top:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">"${escHTML(inq.message)}"</div>` : ''}
                   </span>
                   <span class="activity-time">${formatDate(inq.created_at)}</span>
                 </li>
@@ -292,13 +365,13 @@ async function loadDashboard(container) {
 // ===== CATEGORIES PAGE =====
 async function loadCategoriesPage(container) {
   try {
-    categories = await fetchAPI('/api/categories');
+    categories = (await fetchAPI('/api/categories')) || [];
 
     container.innerHTML = `
       <div class="admin-card">
         <div class="admin-card-header">
           <h3 class="admin-card-title">All Categories (${categories.length})</h3>
-          <button class="btn-admin btn-admin-primary" onclick="showCategoryModal()"><i class="fa-solid fa-plus" style="margin-right:6px;"></i> Add Category</button>
+          <button type="button" class="btn-admin btn-admin-primary" onclick="showCategoryModal()"><i class="fa-solid fa-plus" style="margin-right:6px;"></i> Add Category</button>
         </div>
         ${categories.length > 0 ? `
           <div class="admin-table-wrap">
@@ -317,17 +390,20 @@ async function loadCategoriesPage(container) {
                   <tr>
                     <td>
                       ${cat.image || cat.preview_image
-                        ? `<img class="table-image" src="${cat.image || cat.preview_image}" alt="${escHTML(cat.name)}">`
+                        ? `<img class="table-image" src="${escHTML(cat.image || cat.preview_image)}" alt="${escHTML(cat.name)}" loading="lazy">`
                         : '<div class="table-image" style="display:flex;align-items:center;justify-content:center;font-size:1.2rem;color:var(--admin-text-muted);"><i class="fa-solid fa-folder"></i></div>'
                       }
                     </td>
                     <td><strong>${escHTML(cat.name)}</strong></td>
-                    <td><span class="admin-count-pill">${cat.product_count || 0}</span></td>
-                    <td>${cat.sort_order || 0}</td>
+                    <td><span class="admin-count-pill">${Number(cat.product_count) || 0}</span></td>
+                    <td>${Number(cat.sort_order) || 0}</td>
                     <td style="text-align:right;">
                       <div class="table-actions" style="justify-content:flex-end;">
-                        <button class="btn-table btn-table-edit" onclick="showCategoryModal(${cat.id})"><i class="fa-solid fa-pen-to-square"></i> Edit</button>
-                        <button class="btn-table btn-table-delete" onclick="deleteCategory(${cat.id}, '${cat.name.replace(/'/g, "\\'")}')"><i class="fa-solid fa-trash-can"></i></button>
+                        <a href="/category.html?id=${Number(cat.id)}" target="_blank" rel="noopener noreferrer" class="btn-table btn-table-view" title="View Category in Showroom">
+                          <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                        </a>
+                        <button type="button" class="btn-table btn-table-edit" onclick="showCategoryModal(${Number(cat.id)})"><i class="fa-solid fa-pen-to-square"></i> Edit</button>
+                        <button type="button" class="btn-table btn-table-delete" onclick="deleteCategory(${Number(cat.id)})" title="Delete Category"><i class="fa-solid fa-trash-can"></i></button>
                       </div>
                     </td>
                   </tr>
@@ -348,7 +424,7 @@ async function loadCategoriesPage(container) {
         <div class="modal">
           <div class="modal-header">
             <h3 class="modal-title" id="category-modal-title">Add Category</h3>
-            <button class="modal-close" onclick="closeCategoryModal()"><i class="fa-solid fa-xmark"></i></button>
+            <button type="button" class="modal-close" onclick="closeCategoryModal()" aria-label="Close modal"><i class="fa-solid fa-xmark"></i></button>
           </div>
           <form id="category-form" onsubmit="saveCategory(event)">
             <div class="modal-body">
@@ -366,8 +442,8 @@ async function loadCategoriesPage(container) {
                 <div class="image-upload-area" id="category-image-upload">
                   <div class="image-upload-icon"><i class="fa-solid fa-cloud-arrow-up"></i></div>
                   <div class="image-upload-text">Click or drag to upload</div>
-                  <div class="image-upload-hint">JPG, PNG, WebP (max 10MB)</div>
-                  <input type="file" id="category-image" accept="image/*">
+                  <div class="image-upload-hint">JPG, PNG, or WebP. The photo is saved as you upload it.</div>
+                  <input type="file" id="category-image" accept="image/jpeg,image/png,image/gif,image/webp">
                 </div>
                 <div class="image-preview-grid" id="category-image-preview"></div>
               </div>
@@ -386,8 +462,14 @@ async function loadCategoriesPage(container) {
       </div>
     `;
 
-    // Setup image upload
-    setupImageUpload('category-image', 'category-image-upload', 'category-image-preview');
+    const modalOverlay = document.getElementById('category-modal');
+    if (modalOverlay) {
+      modalOverlay.addEventListener('click', (e) => {
+        if (e.target === modalOverlay) closeCategoryModal();
+      });
+    }
+
+    setupCategoryImageUpload('category-image', 'category-image-upload', 'category-image-preview');
   } catch (err) {
     container.innerHTML = '<p>Failed to load categories</p>';
   }
@@ -400,20 +482,35 @@ function showCategoryModal(id = null) {
   const preview = document.getElementById('category-image-preview');
   const fileInput = document.getElementById('category-image');
 
+  removeCategoryImage = false;
   if (preview) preview.innerHTML = '';
   if (fileInput) fileInput.value = '';
 
   if (id) {
-    const cat = categories.find(c => c.id === id);
+    const cat = categories.find(c => Number(c.id) === Number(id));
     if (!cat) return;
     title.textContent = 'Edit Category';
-    document.getElementById('category-id').value = id;
-    document.getElementById('category-name').value = cat.name;
+    document.getElementById('category-id').value = cat.id;
+    document.getElementById('category-name').value = cat.name || '';
     document.getElementById('category-description').value = cat.description || '';
     document.getElementById('category-order').value = cat.sort_order || 0;
-    // Show existing image
-    if (cat.image || cat.preview_image) {
-      preview.innerHTML = `<div class="image-preview-item"><img src="${cat.image || cat.preview_image}" alt="Current"></div>`;
+
+    if (cat.image) {
+      preview.innerHTML = `
+        <div class="image-preview-item">
+          <img src="${escHTML(cat.image)}" alt="Category image">
+          <button type="button" class="image-preview-remove" onclick="clearCategoryImagePreview()" title="Remove Custom Category Image"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+      `;
+    } else if (cat.preview_image) {
+      preview.innerHTML = `
+        <div style="display:flex; align-items:center; gap:12px; font-size:0.78rem; color:var(--admin-text-muted);">
+          <div class="image-preview-item" style="width:72px; height:72px; opacity:0.85;">
+            <img src="${escHTML(cat.preview_image)}" alt="Auto preview">
+          </div>
+          <span>Using automatic preview from the first product in this category. Upload an image above to override.</span>
+        </div>
+      `;
     }
   } else {
     title.textContent = 'Add Category';
@@ -424,44 +521,66 @@ function showCategoryModal(id = null) {
   modal.classList.add('open');
 }
 
+function clearCategoryImagePreview() {
+  const preview = document.getElementById('category-image-preview');
+  const fileInput = document.getElementById('category-image');
+  if (preview) preview.innerHTML = '';
+  if (fileInput) fileInput.value = '';
+  removeCategoryImage = true;
+}
+
 function closeCategoryModal() {
-  document.getElementById('category-modal').classList.remove('open');
+  const modal = document.getElementById('category-modal');
+  if (modal) modal.classList.remove('open');
 }
 
 async function saveCategory(e) {
   e.preventDefault();
   const id = document.getElementById('category-id').value;
+  const submitBtn = document.getElementById('category-submit-btn');
   const formData = new FormData();
-  formData.append('name', document.getElementById('category-name').value);
-  formData.append('description', document.getElementById('category-description').value);
+  formData.append('name', document.getElementById('category-name').value.trim());
+  formData.append('description', document.getElementById('category-description').value.trim());
   formData.append('sort_order', document.getElementById('category-order').value);
 
   const fileInput = document.getElementById('category-image');
-  if (fileInput.files[0]) {
+  if (fileInput && fileInput.files[0]) {
     formData.append('image', fileInput.files[0]);
+  } else if (id && removeCategoryImage) {
+    formData.append('remove_image', '1');
   }
 
   try {
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Saving...';
+    }
     const url = id ? `/api/admin/categories/${id}` : '/api/admin/categories';
     const method = id ? 'PUT' : 'POST';
-    const res = await fetch(url, { method, body: formData });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
+    await fetchMutate(url, { method, body: formData });
 
+    invalidateShowroomCache();
     showAdminToast(id ? 'Category updated!' : 'Category created!', 'success');
     closeCategoryModal();
     loadCategoriesPage(document.getElementById('admin-content'));
   } catch (err) {
     showAdminToast(err.message, 'error');
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Save Category';
+    }
   }
 }
 
-async function deleteCategory(id, name) {
+async function deleteCategory(id) {
+  const cat = categories.find(c => Number(c.id) === Number(id));
+  const name = cat ? cat.name : `#${id}`;
   if (!confirm(`Are you sure you want to delete "${name}"? This will also delete all products in this category.`)) return;
 
   try {
-    const res = await fetch(`/api/admin/categories/${id}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed to delete');
+    await fetchMutate(`/api/admin/categories/${id}`, { method: 'DELETE' });
+    invalidateShowroomCache();
     showAdminToast('Category deleted', 'success');
     loadCategoriesPage(document.getElementById('admin-content'));
   } catch (err) {
@@ -472,41 +591,45 @@ async function deleteCategory(id, name) {
 // ===== PRODUCTS PAGE =====
 async function loadProductsPage(container) {
   try {
-    [products, categories] = await Promise.all([
+    const [prodList, catList] = await Promise.all([
       fetchAPI('/api/products'),
       fetchAPI('/api/categories')
     ]);
+    products = prodList || [];
+    categories = catList || [];
 
     container.innerHTML = `
       <div class="admin-card" style="margin-bottom: 24px;">
         <div class="admin-card-header">
           <div style="display:flex; align-items:center; gap:12px;">
-            <h3 class="admin-card-title">Products</h3>
-            <span class="admin-count-pill" id="admin-product-count-badge">${products.length}</span>
+            <div>
+              <h3 class="admin-card-title">Products <span class="admin-count-pill" id="admin-product-count-badge">${products.length}</span></h3>
+              <p class="card-lead">Search for a product, then press Edit. Featured and Hero decide where it appears on the homepage.</p>
+            </div>
           </div>
-          <button class="btn-admin btn-admin-primary" onclick="showProductForm()"><i class="fa-solid fa-plus" style="margin-right:6px;"></i> Add Product</button>
+          <button type="button" class="btn-admin btn-admin-primary" onclick="showProductForm()"><i class="fa-solid fa-plus" style="margin-right:6px;"></i> Add product</button>
         </div>
 
         <!-- Filter & Search Toolbar -->
         <div class="admin-filter-bar">
           <div class="admin-search-wrap">
             <i class="fa-solid fa-magnifying-glass"></i>
-            <input type="text" id="admin-product-search" class="admin-search-input" placeholder="Search by name, category, weight, flavor..." oninput="filterAdminProducts()">
+            <input type="text" id="admin-product-search" class="admin-search-input" placeholder="Search by name or flavor" oninput="filterAdminProducts()">
           </div>
 
           <div class="admin-filter-controls">
             <select id="admin-category-filter" class="admin-filter-select" onchange="filterAdminProducts()">
               <option value="">All Categories (${categories.length})</option>
               ${categories.map(c => `
-                <option value="${c.id}">${escHTML(c.name)}</option>
+                <option value="${Number(c.id)}">${escHTML(c.name)}</option>
               `).join('')}
             </select>
 
             <select id="admin-status-filter" class="admin-filter-select" onchange="filterAdminProducts()">
-              <option value="">All Statuses</option>
-              <option value="featured">Featured Only</option>
-              <option value="badge">Badged / NEW Only</option>
-              <option value="flavors">With Flavors</option>
+              <option value="">Everywhere</option>
+              <option value="featured">Featured section</option>
+              <option value="hero">Homepage hero</option>
+              <option value="badge">Has a corner badge</option>
             </select>
 
             <button type="button" class="btn-admin btn-admin-secondary btn-clear-filters" id="btn-clear-filters" onclick="clearProductFilters()" style="display:none; padding:8px 12px; font-size:0.8rem;">
@@ -524,13 +647,10 @@ async function loadProductsPage(container) {
             <table class="admin-table" id="admin-products-table">
               <thead>
                 <tr>
-                  <th style="width:70px;">Image</th>
-                  <th style="width:70px; text-align:center;">Order</th>
-                  <th>Name</th>
+                  <th style="width:72px;">Photo</th>
+                  <th>Product</th>
                   <th>Category</th>
-                  <th>Badges</th>
-                  <th>Flavors & Dots</th>
-                  <th>Size & Servings</th>
+                  <th>On the homepage</th>
                   <th style="text-align:right;">Actions</th>
                 </tr>
               </thead>
@@ -543,7 +663,7 @@ async function loadProductsPage(container) {
             <p style="font-size: 2rem; margin-bottom: 8px;"><i class="fa-solid fa-filter-circle-xmark"></i></p>
             <p style="font-size: 1rem; color:var(--admin-text); font-weight:600; margin-bottom:4px;">No matching products</p>
             <p style="font-size: 0.85rem; margin-bottom: 16px;">Try adjusting your search query or filters.</p>
-            <button class="btn-admin btn-admin-secondary" onclick="clearProductFilters()">Clear All Filters</button>
+            <button type="button" class="btn-admin btn-admin-secondary" onclick="clearProductFilters()">Clear All Filters</button>
           </div>
         ` : `
           <div style="padding: 60px 20px; text-align: center; color: var(--admin-text-muted);">
@@ -561,69 +681,53 @@ async function loadProductsPage(container) {
 }
 
 function renderProductRows(list) {
-  return list.map(p => `
-    <tr class="admin-product-row" data-id="${p.id}" data-category-id="${p.category_id || ''}" data-featured="${p.is_featured ? '1' : '0'}" data-badge="${p.is_new || p.badge_text ? '1' : '0'}" data-flavor-count="${p.flavor_count || 0}" data-search="${escHTML((p.name + ' ' + (p.category_name || '') + ' ' + (p.flavor_names || '') + ' ' + (p.weight || '') + ' ' + (p.servings || '')).toLowerCase())}">
-      <td>
-        ${p.primary_image
-          ? `<img class="table-image" src="${p.primary_image}" alt="${escHTML(p.name)}" loading="lazy">`
-          : '<div class="table-image" style="display:flex;align-items:center;justify-content:center;font-size:1.2rem;color:var(--admin-text-muted);"><i class="fa-solid fa-box"></i></div>'
-        }
-      </td>
-      <td style="text-align:center;">
-        <span class="admin-order-badge" title="Sort Order: #${p.sort_order ?? 0}">#${p.sort_order ?? 0}</span>
-      </td>
-      <td>
-        <div style="font-weight:700; color:#ffffff; font-size:0.95rem;">${escHTML(p.name)}</div>
-        ${p.short_description ? `<div style="font-size:0.75rem; color:var(--admin-text-muted); margin-top:2px; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escHTML(p.short_description)}</div>` : ''}
-      </td>
-      <td>
-        <span class="admin-category-tag">${escHTML(p.category_name || '-')}</span>
-      </td>
-      <td>
-        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-          ${p.is_new || p.badge_text ? `
-            <span class="product-custom-badge" style="position:static; display:inline-flex; border-color:${p.badge_color ? p.badge_color + '55' : 'rgba(255,255,255,0.22)'}; box-shadow:0 2px 8px ${p.badge_color ? p.badge_color + '33' : 'rgba(0,0,0,0.25)'};">
-              <span class="badge-dot" style="background:${p.badge_color || '#10b981'};"></span>
-              ${escHTML(p.badge_text || 'NEW')}
-            </span>
-          ` : ''}
-          ${p.is_featured ? `
-            <span style="display:inline-flex; align-items:center; gap:3px; padding:3px 7px; border-radius:9999px; font-size:0.68rem; font-weight:700; background:rgba(255,255,255,0.1); color:#fff; border:1px solid rgba(255,255,255,0.2);">
-              <i class="fa-solid fa-star" style="font-size:0.58rem; color:#f59e0b;"></i> Featured
-            </span>
-          ` : ''}
-          ${!p.is_new && !p.badge_text && !p.is_featured ? '<span style="color:var(--admin-text-muted);font-size:0.8rem;">—</span>' : ''}
-        </div>
-      </td>
-      <td>
-        ${p.flavor_count > 0 ? `
-          <div style="display:flex; align-items:center; gap:8px;" title="${escHTML(p.flavor_names || '')}">
-            <span style="font-size:0.8rem; font-weight:700; background:rgba(255,255,255,0.08); padding:2px 7px; border-radius:10px;">${p.flavor_count}</span>
-            <div style="display:inline-flex; gap:3px; align-items:center;">
-              ${(p.flavors || []).map(f => `<span style="width:8px; height:8px; border-radius:50%; background:${f.color_code || '#fff'}; display:inline-block; box-shadow:0 0 3px rgba(0,0,0,0.5);" title="${escHTML(f.flavor_name)}"></span>`).join('')}
-            </div>
+  return list.map(p => {
+    const safeBadgeColor = sanitizeHexColor(p.badge_color, '#10b981');
+    const searchBlob = `${p.name || ''} ${p.category_name || ''} ${p.flavor_names || ''} ${p.weight || ''} ${p.servings || ''}`.toLowerCase();
+
+    return `
+      <tr class="admin-product-row" data-id="${Number(p.id)}" data-category-id="${p.category_id || ''}" data-featured="${p.is_featured ? '1' : '0'}" data-hero="${p.is_hero ? '1' : '0'}" data-badge="${p.is_new || p.badge_text ? '1' : '0'}" data-flavor-count="${Number(p.flavor_count) || 0}" data-search="${escHTML(searchBlob)}">
+        <td>
+          ${p.primary_image
+            ? `<img class="table-image" src="${escHTML(p.primary_image)}" alt="${escHTML(p.name)}" loading="lazy">`
+            : '<div class="table-image" style="display:flex;align-items:center;justify-content:center;font-size:1.2rem;color:var(--admin-text-muted);"><i class="fa-solid fa-box"></i></div>'
+          }
+        </td>
+        <td>
+          <div class="product-cell-name">${escHTML(p.name)}</div>
+          <div class="product-cell-meta">
+            ${p.flavor_names ? escHTML(p.flavor_names) : 'No flavor'}
+            ${p.weight ? ` · ${escHTML(p.weight)}` : ''}
+            ${p.servings ? ` · ${escHTML(String(p.servings).toLowerCase().includes('serving') ? p.servings : p.servings + ' servings')}` : ''}
           </div>
-        ` : '<span style="color:var(--admin-text-muted);font-size:0.8rem;">—</span>'}
-      </td>
-      <td>
-        <div style="font-weight:600;">${escHTML(p.weight || '—')}</div>
-        ${p.servings ? `<div style="font-size:0.75rem; color:var(--admin-accent); font-weight:600; margin-top:2px;">${p.servings.toLowerCase().includes('serving') ? escHTML(p.servings) : escHTML(p.servings) + ' Servings'}</div>` : ''}
-      </td>
-      <td style="text-align:right;">
-        <div class="table-actions" style="justify-content:flex-end;">
-          <a href="/product.html?id=${p.id}" target="_blank" class="btn-table btn-table-view" title="View in Showroom">
-            <i class="fa-solid fa-arrow-up-right-from-square"></i> Showroom
-          </a>
-          <button type="button" class="btn-table btn-table-edit" onclick="showProductForm(${p.id})">
-            <i class="fa-solid fa-pen-to-square"></i> Edit
-          </button>
-          <button type="button" class="btn-table btn-table-delete" onclick="deleteProduct(${p.id}, '${p.name.replace(/'/g, "\\'")}')" title="Delete Product">
-            <i class="fa-solid fa-trash-can"></i>
-          </button>
-        </div>
-      </td>
-    </tr>
-  `).join('');
+        </td>
+        <td>
+          <span class="admin-category-tag">${escHTML(p.category_name || 'None')}</span>
+        </td>
+        <td>
+          <div class="place-pills">
+            ${p.is_hero ? '<span class="place-pill place-hero">Hero slider</span>' : ''}
+            ${p.is_featured ? '<span class="place-pill place-featured">Featured</span>' : ''}
+            ${p.is_new || p.badge_text ? `<span class="place-pill" style="border-color:${safeBadgeColor}55;">${escHTML(p.badge_text || 'NEW')}</span>` : ''}
+            ${!p.is_new && !p.badge_text && !p.is_featured && !p.is_hero ? '<span class="place-pill place-none">Catalog only</span>' : ''}
+          </div>
+        </td>
+        <td style="text-align:right;">
+          <div class="table-actions" style="justify-content:flex-end;">
+            <a href="/product.html?id=${Number(p.id)}" target="_blank" rel="noopener noreferrer" class="btn-table btn-table-view" title="Open this product on the website">
+              <i class="fa-solid fa-arrow-up-right-from-square"></i>
+            </a>
+            <button type="button" class="btn-table btn-table-edit" onclick="showProductForm(${Number(p.id)})">
+              <i class="fa-solid fa-pen-to-square"></i> Edit
+            </button>
+            <button type="button" class="btn-table btn-table-delete" onclick="deleteProduct(${Number(p.id)})" title="Delete Product">
+              <i class="fa-solid fa-trash-can"></i>
+            </button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
 }
 
 function filterAdminProducts() {
@@ -638,15 +742,15 @@ function filterAdminProducts() {
     const rowSearch = row.dataset.search || '';
     const rowCat = row.dataset.categoryId || '';
     const isFeatured = row.dataset.featured === '1';
+    const isHero = row.dataset.hero === '1';
     const isBadged = row.dataset.badge === '1';
-    const flavorCount = parseInt(row.dataset.flavorCount || '0', 10);
 
     const matchesQuery = !query || rowSearch.includes(query);
     const matchesCat = !categoryId || rowCat === categoryId;
     let matchesStatus = true;
     if (status === 'featured') matchesStatus = isFeatured;
+    else if (status === 'hero') matchesStatus = isHero;
     else if (status === 'badge') matchesStatus = isBadged;
-    else if (status === 'flavors') matchesStatus = flavorCount > 0;
 
     if (matchesQuery && matchesCat && matchesStatus) {
       row.style.display = '';
@@ -687,7 +791,65 @@ function clearProductFilters() {
   filterAdminProducts();
 }
 
-let newProductFiles = [];
+function clampAdminImageScale(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  const unit = n > 3 ? n / 100 : n;
+  return Math.min(1.6, Math.max(0.6, Math.round(unit * 100) / 100));
+}
+
+function readTileScale(tile) {
+  const input = tile?.querySelector('.image-size-range');
+  return clampAdminImageScale(input ? Number(input.value) / 100 : 1);
+}
+
+function setImageTileScale(input) {
+  const tile = input.closest('.image-preview-item');
+  if (!tile) return;
+  const scale = clampAdminImageScale(Number(input.value) / 100);
+  const img = tile.querySelector('.image-tile-stage img');
+  const label = tile.querySelector('.image-size-value');
+  if (img) img.style.setProperty('--img-scale', String(scale));
+  if (label) label.textContent = `${Math.round(scale * 100)}%`;
+  refreshProductLivePreview();
+}
+
+function buildProductImageTileHTML({ existingId = null, fileId = null, src = '', isPrimary = false, index = 0, scale = 1 }) {
+  const dataAttr = existingId !== null
+    ? `data-id="${Number(existingId)}"`
+    : `data-file-id="${escHTML(fileId)}"`;
+
+  const removeHandler = existingId !== null
+    ? `removeExistingImage(this)`
+    : `removeNewProductImage('${escHTML(fileId)}', this)`;
+
+  const primaryMarkup = isPrimary
+    ? `<span class="primary-badge-btn is-primary"><i class="fa-solid fa-star"></i> Primary</span>`
+    : `<button type="button" class="primary-badge-btn set-primary" onclick="markTileAsPrimary(this)" title="Set as Primary Cover Image"><i class="fa-regular fa-star"></i> Primary</button>`;
+
+  const safeScale = clampAdminImageScale(scale);
+  const percent = Math.round(safeScale * 100);
+
+  return `
+    <div class="image-preview-item ${isPrimary ? 'primary' : ''}" ${dataAttr}>
+      <div class="image-tile-stage">
+        <div class="image-reorder-controls">
+          <button type="button" class="image-move-btn move-left" onclick="moveImageTile(this, -1)" title="Move Left"><i class="fa-solid fa-arrow-left"></i></button>
+          <button type="button" class="image-move-btn move-right" onclick="moveImageTile(this, 1)" title="Move Right"><i class="fa-solid fa-arrow-right"></i></button>
+        </div>
+        <img src="${escHTML(src)}" alt="Product image" style="--img-scale:${safeScale}">
+        <span class="image-order-badge">#${index + 1}</span>
+        ${primaryMarkup}
+        <button type="button" class="image-preview-remove" onclick="${removeHandler}" title="Remove Image"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <label class="image-size-control">
+        <span>Size</span>
+        <input type="range" class="image-size-range" min="60" max="160" value="${percent}" oninput="setImageTileScale(this)">
+        <span class="image-size-value">${percent}%</span>
+      </label>
+    </div>
+  `;
+}
 
 async function showProductForm(id = null) {
   const container = document.getElementById('product-form-container');
@@ -699,112 +861,127 @@ async function showProductForm(id = null) {
   if (id) {
     try {
       product = await fetchAPI(`/api/products/${id}`);
+      if (!product) return;
     } catch {
       showAdminToast('Failed to load product', 'error');
       return;
     }
   }
 
-  container.style.display = 'block';
-  container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const initialBadgeColor = sanitizeHexColor(product?.badge_color, '#10b981');
+  const initialBadgeText = (product && product.badge_text) ? product.badge_text : 'NEW';
 
   container.innerHTML = `
     <div class="admin-card">
       <div class="admin-card-header">
         <div style="display:flex; align-items:center; gap:10px;">
-          <h3 class="admin-card-title">${product ? 'Edit Product' : 'Add New Product'}</h3>
-          ${product ? `<span class="admin-id-badge">ID: #${product.id}</span>` : ''}
+          <h3 class="admin-card-title">${product ? 'Edit product' : 'New product'}</h3>
         </div>
         <div style="display:flex; align-items:center; gap:8px;">
-          ${product ? `<a href="/product.html?id=${product.id}" target="_blank" class="btn-admin btn-admin-secondary" style="font-size:0.8rem; padding:6px 12px;"><i class="fa-solid fa-arrow-up-right-from-square"></i> Showroom</a>` : ''}
-          <button class="btn-admin btn-admin-secondary" onclick="hideProductForm()">Cancel</button>
+          ${product ? `<a href="/product.html?id=${Number(product.id)}" target="_blank" rel="noopener noreferrer" class="btn-admin btn-admin-secondary"><i class="fa-solid fa-arrow-up-right-from-square"></i> View on site</a>` : ''}
+          <button type="button" class="btn-admin btn-admin-secondary" onclick="hideProductForm()">Close</button>
         </div>
       </div>
-      <div style="padding: 24px;">
+      <div class="product-editor-layout">
+        <div class="product-editor-main">
         <form id="product-form" class="admin-form" onsubmit="saveProduct(event)">
-          <input type="hidden" id="product-id" value="${product ? product.id : ''}">
+          <input type="hidden" id="product-id" value="${product ? Number(product.id) : ''}">
 
+          <section class="form-section">
+            <h4>1. Name and category</h4>
+            <p class="section-help">This is what visitors see on the product card.</p>
           <div class="form-row">
             <div class="form-group">
-              <label for="product-name">Product Name *</label>
-              <input type="text" id="product-name" required value="${product ? escHTML(product.name) : ''}" placeholder="e.g., Premium Whey Protein">
+              <label for="product-name">Product name</label>
+              <input type="text" id="product-name" required value="${product ? escHTML(product.name) : ''}" placeholder="e.g. Whey X3 Chocolate Muffin">
             </div>
             <div class="form-group">
-              <label for="product-category">Category *</label>
+              <label for="product-category">Category</label>
               <select id="product-category" required>
                 <option value="">Select Category</option>
                 ${categories.map(c => `
-                  <option value="${c.id}" ${product && product.category_id === c.id ? 'selected' : ''}>${escHTML(c.name)}</option>
+                  <option value="${Number(c.id)}" ${product && Number(product.category_id) === Number(c.id) ? 'selected' : ''}>${escHTML(c.name)}</option>
                 `).join('')}
               </select>
             </div>
           </div>
 
           <div class="form-group">
-            <label for="product-short-desc">Short Description</label>
-            <input type="text" id="product-short-desc" value="${product ? escHTML(product.short_description || '') : ''}" placeholder="Brief one-liner about the product">
+            <label for="product-short-desc">Short line under the name</label>
+            <input type="text" id="product-short-desc" value="${product ? escHTML(product.short_description || '') : ''}" placeholder="Shown under the product name">
           </div>
+          </section>
 
-          <div class="form-group">
-            <label for="product-description">Full Description</label>
-            <textarea id="product-description" placeholder="Detailed product description...">${product ? escHTML(product.description || '') : ''}</textarea>
-          </div>
-
-          <div class="form-row">
-            <div class="form-group">
-              <label for="product-weight">Weight / Size / Count</label>
-              <input type="text" id="product-weight" value="${product ? escHTML(product.weight || '') : ''}" placeholder="e.g., 2000g, 60 Capsules, 90 Tablets">
-              <div class="form-hint">For powders enter weight (e.g., 2000g), for capsules/tablets enter count (e.g., 60 Capsules). Products with 4000g mass gainers render with heroic scale.</div>
-            </div>
-            <div class="form-group">
-              <label for="product-servings">Servings</label>
-              <input type="text" id="product-servings" value="${product ? escHTML(product.servings || '') : ''}" placeholder="e.g., 67, 30, 45, 90">
-            </div>
-          </div>
-
-          <div class="form-row">
-            <div class="form-group">
-              <label for="product-order">Sort Order</label>
-              <input type="number" id="product-order" value="${product ? product.sort_order || 0 : 0}" min="0">
-            </div>
-            <div class="form-group" style="display:flex; align-items:flex-end; padding-bottom:8px;">
-              <div class="form-check">
+          <section class="form-section">
+            <h4>2. Where it shows on the homepage</h4>
+            <p class="section-help">Leave both off and the product still appears in its category and in the full catalog.</p>
+            <div class="choice-grid">
+              <label class="choice-card">
+                <input type="checkbox" id="product-hero" ${product && (product.is_hero === 1 || product.is_hero === true || product.is_hero === '1') ? 'checked' : ''}>
+                <span>
+                  <strong>Large homepage slider</strong>
+                  <small>The big product at the top of the homepage.</small>
+                </span>
+              </label>
+              <label class="choice-card">
                 <input type="checkbox" id="product-featured" ${product && product.is_featured ? 'checked' : ''}>
-                <label for="product-featured">Featured Product</label>
+                <span>
+                  <strong>Featured products row</strong>
+                  <small>The product carousel under the slider.</small>
+                </span>
+              </label>
+            </div>
+          </section>
+
+          <details class="more-details" ${product && (product.description || product.weight || product.servings || product.badge_text || product.is_new) ? 'open' : ''}>
+            <summary>Size, description, and corner badge</summary>
+            <div class="form-group">
+              <label for="product-description">Full description</label>
+              <textarea id="product-description" placeholder="The longer text on the product page">${product ? escHTML(product.description || '') : ''}</textarea>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="product-weight">Size</label>
+                <input type="text" id="product-weight" value="${product ? escHTML(product.weight || '') : ''}" placeholder="2000g or 60 capsules">
+              </div>
+              <div class="form-group">
+                <label for="product-servings">Servings</label>
+                <input type="text" id="product-servings" value="${product ? escHTML(product.servings || '') : ''}" placeholder="67">
               </div>
             </div>
-          </div>
-
-          <!-- Product Badges & Visibility Highlights -->
+            <div class="form-group">
+              <label for="product-order">Order in lists</label>
+              <input type="number" id="product-order" value="${product ? (Number(product.sort_order) || 0) : 0}" min="0">
+              <div class="form-hint">Lower numbers appear first. This also sets the order of the homepage slider.</div>
+            </div>
           <div class="form-group">
-            <label style="font-size:0.95rem; font-weight:700; color:var(--admin-text); display:flex; align-items:center; gap:8px;">
-              <i class="fa-solid fa-certificate" style="color:var(--admin-accent);"></i> Card Badges & Highlights (Top-Right)
-            </label>
+            <label>Corner badge</label>
+            <div class="form-hint" style="margin-bottom:10px;">Optional label on the top-right of the product card. Flavors stay on the top-left.</div>
             <div class="admin-badge-box">
               <div class="form-row">
                 <div class="form-group" style="margin-bottom:0;">
                   <div class="form-check" style="margin-top:6px;">
                     <input type="checkbox" id="product-new" ${product && (product.is_new === 1 || product.is_new === true || product.is_new === '1') ? 'checked' : ''} onchange="updateLiveBadgePreview()">
-                    <label for="product-new" style="font-weight:600;">Mark as "NEW" Product</label>
+                    <label for="product-new" style="font-weight:600;">Show a badge</label>
                   </div>
-                  <div class="form-hint">Displays high-visibility glowing badge on the Top-Right corner (opposite side of flavors).</div>
+                  <div class="form-hint">Turn this on to put a small label on the card.</div>
                 </div>
 
                 <div class="form-group" style="margin-bottom:0;">
-                  <label for="product-badge-text">Custom Badge Text (Optional)</label>
-                  <input type="text" id="product-badge-text" value="${product ? escHTML(product.badge_text || '') : ''}" placeholder="e.g. NEW, LIMITED, HOT, SALE" oninput="updateLiveBadgePreview()">
-                  <div class="form-hint">Defaults to "NEW" when checked. Type custom text anytime.</div>
+                  <label for="product-badge-text">Badge text</label>
+                  <input type="text" id="product-badge-text" value="${product ? escHTML(product.badge_text || '') : ''}" placeholder="NEW, LIMITED, HOT" oninput="updateLiveBadgePreview()">
+                  <div class="form-hint">Leave blank to use NEW.</div>
                 </div>
               </div>
 
               <div style="margin-top:14px;">
-                <label style="font-size:0.8rem; font-weight:600; color:var(--admin-text-secondary); margin-bottom:6px; display:block;">Custom Badge Color & Glow</label>
+                <label style="font-size:0.8rem; font-weight:600; color:var(--admin-text-secondary); margin-bottom:6px; display:block;">Badge color</label>
                 <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
                   <div class="flavor-color-picker-wrap">
-                    <input type="color" id="product-badge-color" value="${(product && product.badge_color) || '#10b981'}" oninput="syncBadgeColor(this.value)">
-                    <input type="text" id="product-badge-color-hex" class="flavor-hex-input" maxlength="7" value="${(product && product.badge_color) || '#10b981'}" oninput="syncBadgeColor(this.value)">
+                    <input type="color" id="product-badge-color" value="${initialBadgeColor}" oninput="syncBadgeColor(this.value)">
+                    <input type="text" id="product-badge-color-hex" class="flavor-hex-input" maxlength="7" value="${initialBadgeColor.toUpperCase()}" oninput="syncBadgeColor(this.value)">
                   </div>
-                  
+
                   <div class="admin-color-presets">
                     <span class="admin-preset-chip" onclick="setBadgePreset('#10b981', 'NEW')">
                       <span class="preset-dot" style="background:#10b981;"></span> Emerald NEW
@@ -831,118 +1008,226 @@ async function showProductForm(id = null) {
               <!-- Live Card Corner Simulation -->
               <div class="admin-badge-preview-wrap">
                 <div>
-                  <div class="admin-badge-preview-label"><i class="fa-solid fa-eye"></i> Live Card Header Simulation</div>
-                  <div style="font-size:0.75rem; color:var(--admin-text-muted); margin-top:2px;">Top-Left (Flavor Badge) vs Top-Right (Custom Badge — Identical Shape)</div>
+                  <div class="admin-badge-preview-label">Preview</div>
+                  <div style="font-size:0.75rem; color:var(--admin-text-muted); margin-top:2px;">Flavor stays on the left. This badge stays on the right.</div>
                 </div>
-                <div style="display:flex; align-items:center; gap:16px;">
+                <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
                   <span class="product-flavor-badge" style="position:static; pointer-events:none;">
                     <span class="flavor-dot" style="background:#10b981;"></span>
-                    <span>1 Flavor</span>
+                    <span>Flavor Badge</span>
                   </span>
 
-                  <span id="admin-live-badge-preview" class="product-custom-badge" style="position:static; pointer-events:none; border-color:${(product && product.badge_color) ? product.badge_color + '55' : 'rgba(255,255,255,0.22)'}; box-shadow:0 4px 14px ${(product && product.badge_color) ? product.badge_color + '33' : 'rgba(0,0,0,0.35)'};">
-                    <span id="admin-live-badge-dot" class="badge-dot" style="background:${(product && product.badge_color) || '#10b981'};"></span>
-                    <span id="admin-live-badge-text">${(product && product.badge_text) || (product && product.is_new ? 'NEW' : 'NEW')}</span>
+                  <span id="admin-live-badge-preview" class="product-custom-badge" style="position:static; pointer-events:none; border-color:${initialBadgeColor}55; box-shadow:0 4px 14px ${initialBadgeColor}33;">
+                    <span id="admin-live-badge-dot" class="badge-dot" style="background:${initialBadgeColor};"></span>
+                    <span id="admin-live-badge-text">${escHTML(initialBadgeText)}</span>
                   </span>
                 </div>
               </div>
             </div>
           </div>
+          </details>
 
-          <!-- Images -->
+          <section class="form-section">
+            <h4>3. Photo</h4>
+            <p class="section-help">The starred photo is the one on catalog cards. Each photo has its own size. 100% is the normal catalog size.</p>
           <div class="form-group">
-            <label style="display:flex; align-items:center; justify-content:space-between;">
-              <span>Product Images</span>
-              <span style="font-size:0.75rem; color:var(--admin-text-muted); text-transform:none; font-weight:normal;">Images match flavors 1-to-1 in order</span>
-            </label>
             <div class="image-upload-area" id="product-image-upload">
               <div class="image-upload-icon"><i class="fa-solid fa-cloud-arrow-up"></i></div>
-              <div class="image-upload-text">Click or drag & drop to upload images</div>
-              <div class="image-upload-hint">Upload high-res JPG, PNG, or WebP. 1st image = 1st flavor, 2nd image = 2nd flavor.</div>
-              <input type="file" id="product-images" accept="image/*" multiple>
+              <div class="image-upload-text">Click or drop a photo here</div>
+              <div class="image-upload-hint">JPG, PNG, or WebP</div>
+              <input type="file" id="product-images" accept="image/jpeg,image/png,image/gif,image/webp" multiple>
             </div>
             <div class="image-preview-grid" id="product-image-preview">
-              ${product && product.images ? product.images.map((img, idx) => `
-                <div class="image-preview-item ${img.is_primary ? 'primary' : ''}" data-id="${img.id}">
-                  <img src="${img.image_path}" alt="Product image">
-                  <span class="image-order-badge">#${idx + 1}</span>
-                  ${img.is_primary
-                    ? `<span class="primary-badge-btn is-primary"><i class="fa-solid fa-star"></i> Primary</span>`
-                    : `<button type="button" class="primary-badge-btn set-primary" onclick="setPrimaryImage(${product.id}, ${img.id}, this)"><i class="fa-regular fa-star"></i> Primary</button>`
-                  }
-                  <button type="button" class="image-preview-remove" onclick="removeExistingImage(this, ${img.id})" title="Remove Image"><i class="fa-solid fa-xmark"></i></button>
-                </div>
-              `).join('') : ''}
+              ${product && product.images ? product.images.map((img, idx) =>
+                buildProductImageTileHTML({
+                  existingId: img.id,
+                  src: img.image_path,
+                  isPrimary: Boolean(img.is_primary),
+                  index: idx,
+                  scale: img.display_scale
+                })
+              ).join('') : ''}
             </div>
           </div>
+          </section>
 
-          <!-- Specifications -->
-          <div class="form-group">
-            <label>Specifications</label>
-            <div class="dynamic-rows" id="specs-rows">
-              ${product && product.specs ? product.specs.map(s => `
-                <div class="dynamic-row">
-                  <input type="text" placeholder="Spec name (e.g., Protein per serving)" value="${escHTML(s.spec_name)}">
-                  <input type="text" placeholder="Value (e.g., 22g)" value="${escHTML(s.spec_value)}">
-                  <button type="button" class="btn-remove-row" onclick="this.parentElement.remove()" title="Remove spec"><i class="fa-solid fa-xmark"></i></button>
-                </div>
-              `).join('') : ''}
+          <section class="form-section">
+            <h4>4. Flavor</h4>
+            <p class="section-help">One flavor is enough for most products. The color is the dot on the product card.</p>
+            <div class="dynamic-rows" id="flavors-rows"></div>
+            <button type="button" class="btn-add-row" onclick="addFlavorRow()"><i class="fa-solid fa-plus" style="margin-right:4px;"></i> Add flavor</button>
+            <div id="variant-sync-helper" class="variant-sync-banner"></div>
+          </section>
+
+          <details class="more-details" ${product && (product.ingredients || product.usage_instructions || (product.specs && product.specs.length)) ? 'open' : ''}>
+            <summary>Nutrition, ingredients, and how to use</summary>
+            <div class="form-group">
+              <label>Nutrition facts</label>
+              <div class="dynamic-rows" id="specs-rows"></div>
+              <button type="button" class="btn-add-row" onclick="addSpecRow()"><i class="fa-solid fa-plus" style="margin-right:4px;"></i> Add a row</button>
             </div>
-            <button type="button" class="btn-add-row" onclick="addSpecRow()"><i class="fa-solid fa-plus" style="margin-right:4px;"></i> Add Specification</button>
-          </div>
-
-          <!-- Flavors -->
-          <div class="form-group">
-            <label style="font-size:0.95rem; font-weight:700; color:var(--admin-text); display:flex; align-items:center; gap:8px;">
-              <i class="fa-solid fa-palette" style="color:var(--admin-accent);"></i> Available Flavors & Color Dot Studio
-            </label>
-            <div style="font-size:0.8rem;color:var(--admin-text-muted);margin-bottom:10px;">
-              Images uploaded above match these flavors 1-to-1 in order. Choose any custom color for each flavor dot or click a preset:
+            <div class="form-group">
+              <label for="product-ingredients">Ingredients</label>
+              <textarea id="product-ingredients" placeholder="Ingredient list">${product ? escHTML(product.ingredients || '') : ''}</textarea>
             </div>
-            <div class="dynamic-rows" id="flavors-rows">
-              <!-- Rendered dynamically by addFlavorRow() -->
+            <div class="form-group">
+              <label for="product-usage">How to use</label>
+              <textarea id="product-usage" placeholder="How to use this product">${product ? escHTML(product.usage_instructions || '') : ''}</textarea>
             </div>
-            <button type="button" class="btn-add-row" onclick="addFlavorRow()"><i class="fa-solid fa-plus" style="margin-right:4px;"></i> Add New Flavor</button>
-          </div>
+          </details>
 
-          <!-- Ingredients -->
-          <div class="form-group">
-            <label for="product-ingredients">Ingredients</label>
-            <textarea id="product-ingredients" placeholder="List of ingredients...">${product ? escHTML(product.ingredients || '') : ''}</textarea>
-          </div>
-
-          <!-- Usage -->
-          <div class="form-group">
-            <label for="product-usage">Usage Instructions</label>
-            <textarea id="product-usage" placeholder="How to use this product...">${product ? escHTML(product.usage_instructions || '') : ''}</textarea>
-          </div>
-
-          <div style="display: flex; gap: 12px; justify-content: flex-end; padding-top: 16px; border-top: 1px solid var(--admin-border);">
+          <div class="form-actions">
             <button type="button" class="btn-admin btn-admin-secondary" onclick="hideProductForm()">Cancel</button>
-            <button type="submit" class="btn-admin btn-admin-primary">${product ? 'Update Product' : 'Create Product'}</button>
+            <button type="submit" class="btn-admin btn-admin-primary" id="product-submit-btn">${product ? 'Save changes' : 'Create product'}</button>
           </div>
         </form>
+        </div>
+        <aside class="product-live-preview" aria-label="Catalog card preview">
+          <p class="live-preview-kicker">Catalog card</p>
+          <div class="product-card" id="live-preview-card">
+            <span class="product-custom-badge" id="live-preview-badge" hidden></span>
+            <span class="product-flavor-badge" id="live-preview-flavor" hidden></span>
+            <div class="product-card-image" id="live-preview-image">
+              <i class="fa-solid fa-box"></i>
+            </div>
+            <div class="product-card-info">
+              <div class="product-card-category" id="live-preview-category">Category</div>
+              <div class="product-card-name" id="live-preview-name">Product name</div>
+              <div class="product-card-meta" id="live-preview-meta"></div>
+            </div>
+          </div>
+          <p class="section-help">This is the products-page card. Drag Size on a photo to change how big it looks.</p>
+        </aside>
       </div>
     </div>
   `;
 
-  // Setup multi-image upload
+  container.style.display = 'block';
   setupMultiImageUpload('product-images', 'product-image-upload', 'product-image-preview');
 
-  // Populate flavors
   if (product && product.flavors && product.flavors.length > 0) {
     product.flavors.forEach(f => addFlavorRow(f.flavor_name, f.color_code));
   } else if (!product) {
     addFlavorRow('', '#10b981');
   }
 
-  // Update live badge simulation preview
-  updateLiveBadgePreview();
+  if (product && product.specs && product.specs.length > 0) {
+    product.specs.forEach(s => addSpecRow(s.spec_name, s.spec_value));
+  }
 
-  // Focus product name
+  reindexAllImageBadges();
+  reindexFlavorRows();
+  reindexSpecRows();
+  updateLiveBadgePreview();
+  const productForm = document.getElementById('product-form');
+  if (productForm) {
+    productForm.addEventListener('input', refreshProductLivePreview);
+    productForm.addEventListener('change', refreshProductLivePreview);
+  }
+  refreshProductLivePreview();
+
   requestAnimationFrame(() => {
-    document.getElementById('product-name')?.focus();
+    container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById('product-name')?.focus({ preventScroll: true });
   });
+}
+
+function refreshProductLivePreview() {
+  const nameEl = document.getElementById('live-preview-name');
+  if (!nameEl) return;
+
+  const name = document.getElementById('product-name')?.value.trim() || 'Product name';
+  const categorySelect = document.getElementById('product-category');
+  const category = categorySelect?.selectedOptions?.[0]?.textContent?.trim();
+  const categoryLabel = !category || categorySelect.value === '' ? 'Category' : category;
+  const desc = document.getElementById('product-short-desc')?.value.trim() || '';
+  const weight = document.getElementById('product-weight')?.value.trim() || '';
+  const servings = document.getElementById('product-servings')?.value.trim() || '';
+  const hero = document.getElementById('product-hero')?.checked;
+  const featured = document.getElementById('product-featured')?.checked;
+  const showBadge = document.getElementById('product-new')?.checked;
+  const badgeText = document.getElementById('product-badge-text')?.value.trim() || '';
+  const badgeColor = sanitizeHexColor(document.getElementById('product-badge-color')?.value, '#10b981');
+
+  const flavorInput = document.querySelector('#flavors-rows .flavor-name-input');
+  const flavorName = flavorInput?.value.trim() || '';
+  const flavorColor = sanitizeHexColor(
+    flavorInput?.closest('.flavor-edit-row')?.querySelector('.flavor-color-picker')?.value,
+    '#10b981'
+  );
+
+  const primaryTile = document.querySelector('#product-image-preview .image-preview-item.primary')
+    || document.querySelector('#product-image-preview .image-preview-item');
+  const primaryImg = primaryTile?.querySelector('img');
+  const imageScale = readTileScale(primaryTile);
+  const imageBox = document.getElementById('live-preview-image');
+  if (imageBox) {
+    if (primaryImg && primaryImg.getAttribute('src')) {
+      imageBox.innerHTML = `<img src="${escHTML(primaryImg.getAttribute('src'))}" alt="" style="--img-scale:${imageScale}">`;
+    } else {
+      imageBox.innerHTML = '<i class="fa-solid fa-box"></i>';
+    }
+  }
+
+  nameEl.textContent = name;
+  const categoryEl = document.getElementById('live-preview-category');
+  if (categoryEl) categoryEl.textContent = categoryLabel;
+
+  const flavorEl = document.getElementById('live-preview-flavor');
+  if (flavorEl) {
+    if (flavorName) {
+      flavorEl.hidden = false;
+      flavorEl.innerHTML = `<span class="flavor-dot" style="background:${flavorColor}"></span>${escHTML(flavorName)}`;
+    } else {
+      flavorEl.hidden = true;
+      flavorEl.innerHTML = '';
+    }
+  }
+
+  const badgeEl = document.getElementById('live-preview-badge');
+  const badgeLabel = badgeText || (showBadge ? 'NEW' : (featured ? 'Featured' : ''));
+  if (badgeEl) {
+    if (badgeLabel) {
+      const dotColor = badgeText ? badgeColor : (showBadge ? '#10b981' : '#ffffff');
+      badgeEl.hidden = false;
+      badgeEl.innerHTML = `<span class="badge-dot" style="background:${dotColor}"></span>${escHTML(badgeLabel)}`;
+      if (badgeText) {
+        badgeEl.style.borderColor = `${badgeColor}55`;
+        badgeEl.style.boxShadow = `0 4px 14px ${badgeColor}33`;
+      } else {
+        badgeEl.style.borderColor = '';
+        badgeEl.style.boxShadow = '';
+      }
+    } else {
+      badgeEl.hidden = true;
+      badgeEl.innerHTML = '';
+    }
+  }
+
+  const card = document.getElementById('live-preview-card');
+  if (card) {
+    const heavy = !/capsule|tablet|softgel|caps|pill/i.test(weight) && (
+      /gainer|mass/i.test(`${name} ${categoryLabel}`) ||
+      (() => {
+        const match = String(weight).toLowerCase().match(/(\d+(?:\.\d+)?)\s*(g|kg)\b/);
+        if (!match) return false;
+        const grams = match[2] === 'kg' ? parseFloat(match[1]) * 1000 : parseFloat(match[1]);
+        return grams >= 3000;
+      })()
+    );
+    card.classList.toggle('product-card--giant', heavy);
+  }
+
+  const meta = [];
+  if (weight) meta.push(`<span class="product-card-tag">${escHTML(weight)}</span>`);
+  if (servings) {
+    const label = /capsule|tablet|softgel|serving/i.test(servings) ? servings : `${servings} Servings`;
+    meta.push(`<span class="product-card-tag">${escHTML(label)}</span>`);
+  }
+  const metaEl = document.getElementById('live-preview-meta');
+  if (metaEl) metaEl.innerHTML = meta.join('');
+  void hero;
+  void desc;
 }
 
 function hideProductForm() {
@@ -956,16 +1241,52 @@ function hideProductForm() {
   if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-function addSpecRow() {
+// ===== SPECIFICATIONS ROWS =====
+function addSpecRow(specName = '', specValue = '') {
   const container = document.getElementById('specs-rows');
+  if (!container) return;
   const row = document.createElement('div');
-  row.className = 'dynamic-row';
+  row.className = 'dynamic-row spec-edit-row';
   row.innerHTML = `
-    <input type="text" placeholder="Spec name (e.g., Protein per serving)">
-    <input type="text" placeholder="Value (e.g., 22g)">
-    <button type="button" class="btn-remove-row" onclick="this.parentElement.remove()"><i class="fa-solid fa-xmark"></i></button>
+    <div class="row-move-controls">
+      <button type="button" class="btn-move-row move-up" onclick="moveSpecRow(this, -1)" title="Move Up"><i class="fa-solid fa-arrow-up"></i></button>
+      <button type="button" class="btn-move-row move-down" onclick="moveSpecRow(this, 1)" title="Move Down"><i class="fa-solid fa-arrow-down"></i></button>
+    </div>
+    <input type="text" placeholder="Spec name (e.g., Protein)" value="${escHTML(specName)}">
+    <input type="text" placeholder="Value (e.g., 21.91 g)" value="${escHTML(specValue)}">
+    <button type="button" class="btn-remove-row" onclick="removeSpecRow(this)" title="Remove spec"><i class="fa-solid fa-xmark"></i></button>
   `;
   container.appendChild(row);
+  reindexSpecRows();
+}
+
+function removeSpecRow(btn) {
+  btn.closest('.spec-edit-row')?.remove();
+  reindexSpecRows();
+}
+
+function moveSpecRow(btn, dir) {
+  const row = btn.closest('.spec-edit-row');
+  const container = document.getElementById('specs-rows');
+  if (!row || !container) return;
+  if (dir < 0 && row.previousElementSibling) {
+    container.insertBefore(row, row.previousElementSibling);
+  } else if (dir > 0 && row.nextElementSibling) {
+    container.insertBefore(row.nextElementSibling, row);
+  }
+  reindexSpecRows();
+}
+
+function reindexSpecRows() {
+  const container = document.getElementById('specs-rows');
+  if (!container) return;
+  const rows = container.querySelectorAll('.spec-edit-row');
+  rows.forEach((row, idx) => {
+    const up = row.querySelector('.move-up');
+    const down = row.querySelector('.move-down');
+    if (up) up.disabled = idx === 0;
+    if (down) down.disabled = idx === rows.length - 1;
+  });
 }
 
 // ===== PRO FLAVOR COLOR SUITE =====
@@ -987,27 +1308,32 @@ const FLAVOR_COLOR_PRESETS = [
 function addFlavorRow(flavorName = '', colorCode = '#ffffff') {
   const container = document.getElementById('flavors-rows');
   if (!container) return;
+  const safeColor = sanitizeHexColor(colorCode, '#ffffff');
   const count = container.querySelectorAll('.flavor-edit-row').length + 1;
   const row = document.createElement('div');
   row.className = 'flavor-edit-row';
 
   const presetsHtml = FLAVOR_COLOR_PRESETS.map(p => `
-    <button type="button" class="palette-dot-btn" style="background:${p.color};" title="${p.name} (${p.color})"
+    <button type="button" class="palette-dot-btn" style="background:${p.color};" title="${escHTML(p.name)} (${p.color})"
             onclick="setFlavorRowColor(this, '${p.color}')"></button>
   `).join('');
 
   row.innerHTML = `
     <div class="flavor-row-main">
       <span class="flavor-row-index">#${count}</span>
-      <input type="text" class="flavor-name-input" placeholder="Flavor name (e.g. Ice Tea Lime, Pineapple)" value="${escHTML(flavorName)}" oninput="updateFlavorPreview(this)">
-      
+      <div class="row-move-controls">
+        <button type="button" class="btn-move-row move-up" onclick="moveFlavorRow(this, -1)" title="Move Flavor Up"><i class="fa-solid fa-arrow-up"></i></button>
+        <button type="button" class="btn-move-row move-down" onclick="moveFlavorRow(this, 1)" title="Move Flavor Down"><i class="fa-solid fa-arrow-down"></i></button>
+      </div>
+      <input type="text" class="flavor-name-input" placeholder="Flavor name (e.g. Chocolate Muffin, Pineapple)" value="${escHTML(flavorName)}" oninput="updateFlavorPreview(this)">
+
       <div class="flavor-color-picker-wrap">
-        <input type="color" class="flavor-color-picker" value="${colorCode || '#ffffff'}" title="Pick custom color wheel" oninput="syncFlavorColor(this, 'picker')">
-        <input type="text" class="flavor-hex-input" maxlength="7" value="${colorCode || '#ffffff'}" placeholder="#FFFFFF" oninput="syncFlavorColor(this, 'hex')">
+        <input type="color" class="flavor-color-picker" value="${safeColor}" title="Pick custom color wheel" oninput="syncFlavorColor(this, 'picker')">
+        <input type="text" class="flavor-hex-input" maxlength="7" value="${safeColor.toUpperCase()}" placeholder="#FFFFFF" oninput="syncFlavorColor(this, 'hex')">
       </div>
 
       <div class="flavor-preview-pill">
-        <span class="flavor-pill-dot" style="background:${colorCode || '#ffffff'};"></span>
+        <span class="flavor-pill-dot" style="background:${safeColor};"></span>
         <span class="flavor-pill-text">${escHTML(flavorName) || 'Flavor'}</span>
       </div>
 
@@ -1024,27 +1350,47 @@ function addFlavorRow(flavorName = '', colorCode = '#ffffff') {
 }
 
 function removeFlavorRow(btn) {
-  btn.closest('.flavor-edit-row').remove();
+  btn.closest('.flavor-edit-row')?.remove();
+  reindexFlavorRows();
+}
+
+function moveFlavorRow(btn, dir) {
+  const row = btn.closest('.flavor-edit-row');
+  const container = document.getElementById('flavors-rows');
+  if (!row || !container) return;
+  if (dir < 0 && row.previousElementSibling) {
+    container.insertBefore(row, row.previousElementSibling);
+  } else if (dir > 0 && row.nextElementSibling) {
+    container.insertBefore(row.nextElementSibling, row);
+  }
   reindexFlavorRows();
 }
 
 function reindexFlavorRows() {
   const container = document.getElementById('flavors-rows');
   if (!container) return;
-  container.querySelectorAll('.flavor-edit-row').forEach((row, i) => {
-    let badge = row.querySelector('.flavor-row-index');
+  const rows = container.querySelectorAll('.flavor-edit-row');
+  rows.forEach((row, i) => {
+    const badge = row.querySelector('.flavor-row-index');
     if (badge) badge.textContent = `#${i + 1}`;
+    const up = row.querySelector('.move-up');
+    const down = row.querySelector('.move-down');
+    if (up) up.disabled = i === 0;
+    if (down) down.disabled = i === rows.length - 1;
   });
+  updateVariantSyncHelper();
 }
 
 function setFlavorRowColor(btn, color) {
+  const safe = sanitizeHexColor(color, '#ffffff');
   const row = btn.closest('.flavor-edit-row');
   const picker = row.querySelector('.flavor-color-picker');
   const hex = row.querySelector('.flavor-hex-input');
   const dot = row.querySelector('.flavor-pill-dot');
-  if (picker) picker.value = color;
-  if (hex) hex.value = color.toUpperCase();
-  if (dot) dot.style.background = color;
+  if (picker) picker.value = safe;
+  if (hex) hex.value = safe.toUpperCase();
+  if (dot) dot.style.background = safe;
+  refreshProductLivePreview();
 }
 
 function syncFlavorColor(el, source) {
@@ -1055,13 +1401,14 @@ function syncFlavorColor(el, source) {
   let val = el.value.trim();
 
   if (source === 'picker') {
-    if (hex) hex.value = val.toUpperCase();
-    if (dot) dot.style.background = val;
+    const safe = sanitizeHexColor(val, '#ffffff');
+    if (hex) hex.value = safe.toUpperCase();
+    if (dot) dot.style.background = safe;
   } else if (source === 'hex') {
     if (!val.startsWith('#') && val.length > 0) val = '#' + val;
     if (/^#[0-9A-Fa-f]{6}$/.test(val)) {
-      if (picker) picker.value = val;
-      if (dot) dot.style.background = val;
+      if (picker) picker.value = val.toLowerCase();
+      if (dot) dot.style.background = val.toLowerCase();
     }
   }
 }
@@ -1071,6 +1418,48 @@ function updateFlavorPreview(input) {
   const textEl = row.querySelector('.flavor-pill-text');
   if (textEl) {
     textEl.textContent = input.value.trim() || 'Flavor';
+  }
+  updateVariantSyncHelper();
+  refreshProductLivePreview();
+}
+
+function updateVariantSyncHelper() {
+  const helper = document.getElementById('variant-sync-helper');
+  if (!helper) return;
+
+  const imageCount = document.querySelectorAll('#product-image-preview .image-preview-item').length;
+  const namedFlavors = Array.from(document.querySelectorAll('#flavors-rows .flavor-name-input'))
+    .map(el => el.value.trim())
+    .filter(Boolean);
+  const flavorCount = namedFlavors.length;
+
+  if (flavorCount === 0 && imageCount === 0) {
+    helper.innerHTML = `<i class="fa-solid fa-circle-info" style="color:#10b981; margin-right:6px;"></i> Upload product images and optional flavor badge to preview showroom gallery mode.`;
+    return;
+  }
+
+  if (flavorCount === 0) {
+    helper.innerHTML = `<i class="fa-solid fa-images" style="color:#10b981; margin-right:6px;"></i> <strong>Standalone Product Page:</strong> All <strong>${imageCount}</strong> image${imageCount === 1 ? '' : 's'} appear in the showroom gallery.`;
+    return;
+  }
+
+  if (flavorCount === 1) {
+    const extraSlides = Math.max(0, imageCount - 1);
+    const extraNote = extraSlides > 0
+      ? ` Plus <strong>${extraSlides}</strong> additional gallery slide${extraSlides === 1 ? '' : 's'} (e.g., Directions &amp; Nutrition Facts labels).`
+      : '';
+    helper.innerHTML = `<i class="fa-solid fa-circle-check" style="color:#10b981; margin-right:6px;"></i> <strong>Dedicated Single-Flavor Product Page (${escHTML(namedFlavors[0])}):</strong> Uses the starred <strong>Primary</strong> image as card cover.${extraNote}`;
+    return;
+  }
+
+  if (imageCount >= flavorCount) {
+    const sharedExtra = imageCount - flavorCount;
+    const extraText = sharedExtra > 0
+      ? ` Image${sharedExtra > 1 ? 's' : ''} <strong>#${flavorCount + 1}${sharedExtra > 1 ? `–#${imageCount}` : ''}</strong> appear as shared gallery photos.`
+      : '';
+    helper.innerHTML = `<i class="fa-solid fa-link" style="color:#10b981; margin-right:6px;"></i> <strong>Multi-Flavor 1-to-1 Sync:</strong> Flavors <strong>#1–#${flavorCount}</strong> pair with Images <strong>#1–#${flavorCount}</strong>.${extraText}`;
+  } else {
+    helper.innerHTML = `<i class="fa-solid fa-triangle-exclamation" style="color:#f59e0b; margin-right:6px;"></i> <strong>${flavorCount}</strong> flavors defined with <strong>${imageCount}</strong> image${imageCount === 1 ? '' : 's'}. Flavors without a matching image index will display the Primary cover image until uploaded.`;
   }
 }
 
@@ -1083,23 +1472,25 @@ function syncBadgeColor(val) {
   const preview = document.getElementById('admin-live-badge-preview');
 
   if (/^#[0-9A-Fa-f]{6}$/.test(val)) {
-    if (picker) picker.value = val;
+    const lower = val.toLowerCase();
+    if (picker) picker.value = lower;
     if (hex) hex.value = val.toUpperCase();
-    if (dot) dot.style.background = val;
+    if (dot) dot.style.background = lower;
     if (preview) {
-      preview.style.borderColor = `${val}55`;
-      preview.style.boxShadow = `0 4px 14px ${val}33`;
+      preview.style.borderColor = `${lower}55`;
+      preview.style.boxShadow = `0 4px 14px ${lower}33`;
     }
   }
 }
 
 function setBadgePreset(color, defaultText) {
+  const safe = sanitizeHexColor(color, '#10b981');
   const picker = document.getElementById('product-badge-color');
   const hex = document.getElementById('product-badge-color-hex');
   const textInput = document.getElementById('product-badge-text');
   const isNewCheck = document.getElementById('product-new');
-  if (picker) picker.value = color;
-  if (hex) hex.value = color.toUpperCase();
+  if (picker) picker.value = safe;
+  if (hex) hex.value = safe.toUpperCase();
   if (isNewCheck) isNewCheck.checked = true;
   if (textInput && (!textInput.value || ['NEW', 'HOT', 'SALE', 'FRESH', 'LIMITED', 'STEALTH'].includes(textInput.value))) {
     textInput.value = defaultText;
@@ -1110,7 +1501,7 @@ function setBadgePreset(color, defaultText) {
 function updateLiveBadgePreview() {
   const isNew = document.getElementById('product-new')?.checked;
   const customText = document.getElementById('product-badge-text')?.value.trim();
-  const color = document.getElementById('product-badge-color')?.value || '#10b981';
+  const color = sanitizeHexColor(document.getElementById('product-badge-color')?.value, '#10b981');
   const preview = document.getElementById('admin-live-badge-preview');
   const dot = document.getElementById('admin-live-badge-dot');
   const textEl = document.getElementById('admin-live-badge-text');
@@ -1128,12 +1519,57 @@ function updateLiveBadgePreview() {
       preview.style.display = 'none';
     }
   }
+  refreshProductLivePreview();
+}
+
+// ===== IMAGE TILE ORDERING & PRIMARY SELECTION =====
+function markTileAsPrimary(btnOrTile) {
+  const container = document.getElementById('product-image-preview');
+  if (!container) return;
+  const targetTile = btnOrTile.classList.contains('image-preview-item')
+    ? btnOrTile
+    : btnOrTile.closest('.image-preview-item');
+  if (!targetTile) return;
+
+  container.querySelectorAll('.image-preview-item').forEach(tile => {
+    const isTarget = tile === targetTile;
+    tile.classList.toggle('primary', isTarget);
+    const badgeEl = tile.querySelector('.primary-badge-btn');
+    if (badgeEl) {
+      if (isTarget) {
+        badgeEl.outerHTML = `<span class="primary-badge-btn is-primary"><i class="fa-solid fa-star"></i> Primary</span>`;
+      } else {
+        badgeEl.outerHTML = `<button type="button" class="primary-badge-btn set-primary" onclick="markTileAsPrimary(this)" title="Set as Primary Cover Image"><i class="fa-regular fa-star"></i> Primary</button>`;
+      }
+    }
+  });
+  refreshProductLivePreview();
+}
+
+function moveImageTile(btn, dir) {
+  const tile = btn.closest('.image-preview-item');
+  const container = document.getElementById('product-image-preview');
+  if (!tile || !container) return;
+
+  if (dir < 0 && tile.previousElementSibling) {
+    container.insertBefore(tile, tile.previousElementSibling);
+  } else if (dir > 0 && tile.nextElementSibling) {
+    container.insertBefore(tile.nextElementSibling, tile);
+  }
+  reindexAllImageBadges();
 }
 
 function reindexAllImageBadges() {
   const container = document.getElementById('product-image-preview');
   if (!container) return;
-  container.querySelectorAll('.image-preview-item').forEach((item, i) => {
+  const items = Array.from(container.querySelectorAll('.image-preview-item'));
+
+  // Guarantee one tile is always marked Primary when >= 1 tile exists
+  if (items.length > 0 && !items.some(item => item.classList.contains('primary'))) {
+    markTileAsPrimary(items[0]);
+  }
+
+  items.forEach((item, i) => {
     let badge = item.querySelector('.image-order-badge');
     if (!badge) {
       badge = document.createElement('span');
@@ -1141,60 +1577,26 @@ function reindexAllImageBadges() {
       item.appendChild(badge);
     }
     badge.textContent = `#${i + 1}`;
+
+    const leftBtn = item.querySelector('.move-left');
+    const rightBtn = item.querySelector('.move-right');
+    if (leftBtn) leftBtn.disabled = i === 0;
+    if (rightBtn) rightBtn.disabled = i === items.length - 1;
   });
+
+  updateVariantSyncHelper();
+  refreshProductLivePreview();
 }
 
-function removeExistingImage(btn, imgId) {
+function removeExistingImage(btn) {
   const item = btn.closest('.image-preview-item');
-  const wasPrimary = item && item.classList.contains('primary');
-  item.remove();
+  if (item) item.remove();
   reindexAllImageBadges();
-
-  if (wasPrimary) {
-    const firstRemaining = document.querySelector('#product-image-preview .image-preview-item');
-    if (firstRemaining) {
-      firstRemaining.classList.add('primary');
-      const badge = firstRemaining.querySelector('.primary-badge-btn');
-      if (badge) {
-        badge.outerHTML = `<span class="primary-badge-btn is-primary"><i class="fa-solid fa-star"></i> Primary</span>`;
-      }
-    }
-  }
-}
-
-async function setPrimaryImage(productId, imageId, btn) {
-  try {
-    const res = await fetch(`/api/admin/products/${productId}/primary-image/${imageId}`, {
-      method: 'PUT'
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to update primary image');
-
-    const preview = document.getElementById('product-image-preview');
-    if (preview) {
-      preview.querySelectorAll('.image-preview-item').forEach(item => {
-        item.classList.remove('primary');
-        const oldBadge = item.querySelector('.primary-badge-btn');
-        const thisId = item.dataset.id;
-        if (oldBadge && thisId) {
-          oldBadge.outerHTML = `<button type="button" class="primary-badge-btn set-primary" onclick="setPrimaryImage(${productId}, ${thisId}, this)"><i class="fa-regular fa-star"></i> Primary</button>`;
-        }
-      });
-      const currentItem = btn.closest('.image-preview-item');
-      if (currentItem) {
-        currentItem.classList.add('primary');
-        btn.outerHTML = `<span class="primary-badge-btn is-primary"><i class="fa-solid fa-star"></i> Primary</span>`;
-      }
-    }
-    showAdminToast('Primary image updated!', 'success');
-  } catch (err) {
-    showAdminToast(err.message || 'Failed to update primary image', 'error');
-  }
 }
 
 function removeNewProductImage(fileId, btn) {
   newProductFiles = newProductFiles.filter(item => item.id !== fileId);
-  btn.closest('.image-preview-item').remove();
+  btn.closest('.image-preview-item')?.remove();
   reindexAllImageBadges();
 }
 
@@ -1202,93 +1604,123 @@ async function saveProduct(e) {
   e.preventDefault();
 
   const id = document.getElementById('product-id').value;
+  const submitBtn = document.getElementById('product-submit-btn');
   const formData = new FormData();
 
-  formData.append('name', document.getElementById('product-name').value);
+  formData.append('name', document.getElementById('product-name').value.trim());
   formData.append('category_id', document.getElementById('product-category').value);
-  formData.append('short_description', document.getElementById('product-short-desc').value);
-  formData.append('description', document.getElementById('product-description').value);
-  formData.append('weight', document.getElementById('product-weight').value);
-  formData.append('servings', document.getElementById('product-servings').value);
+  formData.append('short_description', document.getElementById('product-short-desc').value.trim());
+  formData.append('description', document.getElementById('product-description').value.trim());
+  formData.append('weight', document.getElementById('product-weight').value.trim());
+  formData.append('servings', document.getElementById('product-servings').value.trim());
   formData.append('sort_order', document.getElementById('product-order').value);
   formData.append('is_featured', document.getElementById('product-featured').checked ? '1' : '');
+  formData.append('is_hero', document.getElementById('product-hero').checked ? '1' : '');
   formData.append('is_new', document.getElementById('product-new')?.checked ? '1' : '0');
   formData.append('badge_text', document.getElementById('product-badge-text')?.value.trim() || '');
-  formData.append('badge_color', document.getElementById('product-badge-color')?.value.trim() || '');
-  formData.append('ingredients', document.getElementById('product-ingredients').value);
-  formData.append('usage_instructions', document.getElementById('product-usage').value);
+  formData.append('badge_color', sanitizeHexColor(document.getElementById('product-badge-color')?.value, '#10b981'));
+  formData.append('ingredients', document.getElementById('product-ingredients').value.trim());
+  formData.append('usage_instructions', document.getElementById('product-usage').value.trim());
 
-  // Collect specs
+  // Collect specs in exact visual order
   const specs = [];
-  document.querySelectorAll('#specs-rows .dynamic-row').forEach(row => {
+  document.querySelectorAll('#specs-rows .spec-edit-row').forEach(row => {
     const inputs = row.querySelectorAll('input[type="text"]');
-    if (inputs[0].value && inputs[1].value) {
-      specs.push({ name: inputs[0].value, value: inputs[1].value });
+    if (inputs[0]?.value.trim() && inputs[1]?.value.trim()) {
+      specs.push({ name: inputs[0].value.trim(), value: inputs[1].value.trim() });
     }
   });
   formData.append('specs', JSON.stringify(specs));
 
-  // Collect flavors in exact ordered sequence with custom colors
+  // Collect flavors in exact visual order
   const flavors = [];
   document.querySelectorAll('#flavors-rows .flavor-edit-row').forEach(row => {
     const nameInput = row.querySelector('.flavor-name-input');
     const hexInput = row.querySelector('.flavor-hex-input');
     const colorPicker = row.querySelector('.flavor-color-picker');
-    const colorVal = (hexInput && hexInput.value.trim()) || (colorPicker && colorPicker.value) || '#ffffff';
+    const rawColor = (hexInput && hexInput.value.trim()) || (colorPicker && colorPicker.value) || '#ffffff';
     if (nameInput && nameInput.value.trim()) {
-      flavors.push({ name: nameInput.value.trim(), color: colorVal });
+      flavors.push({
+        name: nameInput.value.trim(),
+        color: sanitizeHexColor(rawColor, '#ffffff')
+      });
     }
   });
   formData.append('flavors', JSON.stringify(flavors));
 
-  // Collect new images in exact order
-  if (newProductFiles.length > 0) {
-    for (const item of newProductFiles) {
-      if (item && item.file) {
-        formData.append('images', item.file);
-      }
-    }
-  } else {
-    // Fallback to direct input files if any
-    const fileInput = document.getElementById('product-images');
-    if (fileInput && fileInput.files.length > 0) {
-      for (let i = 0; i < fileInput.files.length; i++) {
-        formData.append('images', fileInput.files[i]);
-      }
-    }
-  }
+  // Collect unified visual image order, new uploads, retained DB IDs, and primary index
+  const fileMap = new Map(newProductFiles.map(item => [item.id, item.file]));
+  const tiles = Array.from(document.querySelectorAll('#product-image-preview .image-preview-item'));
+  const imageOrder = [];
+  const orderedNewFiles = [];
+  const keepIds = [];
+  let primaryIndex = 0;
 
-  // Keep existing images
+  tiles.forEach(tile => {
+    const currentIndex = imageOrder.length;
+    if (tile.dataset.id) {
+      const dbId = parseInt(tile.dataset.id, 10);
+      if (!isNaN(dbId)) {
+        if (tile.classList.contains('primary')) primaryIndex = currentIndex;
+        keepIds.push(dbId);
+        imageOrder.push({ type: 'existing', id: dbId, scale: readTileScale(tile) });
+      }
+    } else if (tile.dataset.fileId) {
+      const fileObj = fileMap.get(tile.dataset.fileId);
+      if (fileObj) {
+        if (tile.classList.contains('primary')) primaryIndex = currentIndex;
+        const newIdx = orderedNewFiles.length;
+        orderedNewFiles.push(fileObj);
+        imageOrder.push({ type: 'new', index: newIdx, scale: readTileScale(tile) });
+      }
+    }
+  });
+
+  orderedNewFiles.forEach(file => formData.append('images', file));
+  formData.append('image_scales', JSON.stringify(
+    imageOrder.filter(item => item.type === 'new').map(item => item.scale)
+  ));
+  formData.append('primary_index', String(primaryIndex));
+
   if (id) {
-    const keepIds = [];
-    document.querySelectorAll('#product-image-preview .image-preview-item[data-id]').forEach(item => {
-      keepIds.push(parseInt(item.dataset.id));
-    });
     formData.append('keep_images', JSON.stringify(keepIds));
+    formData.append('image_order', JSON.stringify(imageOrder));
   }
 
+  const originalBtnText = submitBtn ? submitBtn.textContent : '';
   try {
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = orderedNewFiles.length > 0 ? 'Processing Images & Saving...' : 'Saving...';
+    }
+
     const url = id ? `/api/admin/products/${id}` : '/api/admin/products';
     const method = id ? 'PUT' : 'POST';
-    const res = await fetch(url, { method, body: formData });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
+    await fetchMutate(url, { method, body: formData });
 
+    invalidateShowroomCache();
     showAdminToast(id ? 'Product updated successfully!' : 'Product created successfully!', 'success');
     newProductFiles = [];
     hideProductForm();
     loadProductsPage(document.getElementById('admin-content'));
   } catch (err) {
     showAdminToast(err.message, 'error');
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = originalBtnText || (id ? 'Update Product' : 'Create Product');
+    }
   }
 }
 
-async function deleteProduct(id, name) {
+async function deleteProduct(id) {
+  const prod = products.find(p => Number(p.id) === Number(id));
+  const name = prod ? prod.name : `#${id}`;
   if (!confirm(`Are you sure you want to delete "${name}"?`)) return;
 
   try {
-    const res = await fetch(`/api/admin/products/${id}`, { method: 'DELETE' });
-    if (!res.ok) throw new Error('Failed to delete');
+    await fetchMutate(`/api/admin/products/${id}`, { method: 'DELETE' });
+    invalidateShowroomCache();
     showAdminToast('Product deleted', 'success');
     loadProductsPage(document.getElementById('admin-content'));
   } catch (err) {
@@ -1299,8 +1731,7 @@ async function deleteProduct(id, name) {
 // ===== SETTINGS PAGE =====
 async function loadSettingsPage(container) {
   try {
-    const settings = await fetchAPI('/api/settings');
-    const authData = await fetchAPI('/api/admin/check');
+    const settings = (await fetchAPI('/api/settings')) || {};
 
     container.innerHTML = `
       <div class="admin-card" style="margin-bottom: 24px;">
@@ -1311,40 +1742,40 @@ async function loadSettingsPage(container) {
           <form id="settings-form" class="admin-form" onsubmit="saveSettings(event)">
             <div class="form-row">
               <div class="form-group">
-                <label>Site Name</label>
+                <label for="setting-site_name">Site Name</label>
                 <input type="text" id="setting-site_name" value="${escHTML(settings.site_name || '')}">
               </div>
               <div class="form-group">
-                <label>Tagline</label>
+                <label for="setting-site_tagline">Tagline</label>
                 <input type="text" id="setting-site_tagline" value="${escHTML(settings.site_tagline || '')}">
               </div>
             </div>
             <div class="form-group">
-              <label>Site Description</label>
+              <label for="setting-site_description">Site Description</label>
               <textarea id="setting-site_description">${escHTML(settings.site_description || '')}</textarea>
             </div>
             <div class="form-row">
               <div class="form-group">
-                <label>Contact Email</label>
-                <input type="email" id="setting-contact_email" value="${escHTML(settings.contact_email || '')}">
+                <label for="setting-contact_email">Contact Email</label>
+                <input type="email" id="setting-contact_email" value="${escHTML(settings.contact_email || '')}" placeholder="info@island-nutrition.co">
               </div>
               <div class="form-group">
-                <label>Contact Phone</label>
-                <input type="text" id="setting-contact_phone" value="${escHTML(settings.contact_phone || '')}">
+                <label for="setting-contact_phone">Contact Phone</label>
+                <input type="text" id="setting-contact_phone" value="${escHTML(settings.contact_phone || '')}" placeholder="Leave blank to hide in showroom footer">
               </div>
             </div>
             <div class="form-row">
               <div class="form-group">
-                <label>Instagram URL</label>
-                <input type="text" id="setting-instagram" value="${escHTML(settings.instagram || '')}">
+                <label for="setting-instagram">Instagram URL</label>
+                <input type="url" id="setting-instagram" value="${escHTML(settings.instagram && settings.instagram !== '#' ? settings.instagram : '')}" placeholder="https://instagram.com/...">
               </div>
               <div class="form-group">
-                <label>Facebook URL</label>
-                <input type="text" id="setting-facebook" value="${escHTML(settings.facebook || '')}">
+                <label for="setting-facebook">Facebook URL</label>
+                <input type="url" id="setting-facebook" value="${escHTML(settings.facebook && settings.facebook !== '#' ? settings.facebook : '')}" placeholder="https://facebook.com/...">
               </div>
             </div>
             <div style="display:flex;justify-content:flex-end;padding-top:16px;border-top:1px solid var(--admin-border);">
-              <button type="submit" class="btn-admin btn-admin-primary">Save Settings</button>
+              <button type="submit" class="btn-admin btn-admin-primary" id="settings-submit-btn">Save Settings</button>
             </div>
           </form>
         </div>
@@ -1357,21 +1788,21 @@ async function loadSettingsPage(container) {
         <div style="padding: 24px;">
           <form id="password-form" class="admin-form" onsubmit="changePassword(event)">
             <div class="form-group">
-              <label>Current Password</label>
-              <input type="password" id="current-password" required>
+              <label for="current-password">Current Password</label>
+              <input type="password" id="current-password" required autocomplete="current-password">
             </div>
             <div class="form-row">
               <div class="form-group">
-                <label>New Password</label>
-                <input type="password" id="new-password" required minlength="4">
+                <label for="new-password">New Password (min 8 characters)</label>
+                <input type="password" id="new-password" required minlength="8" autocomplete="new-password">
               </div>
               <div class="form-group">
-                <label>Confirm New Password</label>
-                <input type="password" id="confirm-password" required minlength="4">
+                <label for="confirm-password">Confirm New Password</label>
+                <input type="password" id="confirm-password" required minlength="8" autocomplete="new-password">
               </div>
             </div>
             <div style="display:flex;justify-content:flex-end;padding-top:16px;border-top:1px solid var(--admin-border);">
-              <button type="submit" class="btn-admin btn-admin-primary">Change Password</button>
+              <button type="submit" class="btn-admin btn-admin-primary" id="password-submit-btn">Change Password</button>
             </div>
           </form>
         </div>
@@ -1384,79 +1815,125 @@ async function loadSettingsPage(container) {
 
 async function saveSettings(e) {
   e.preventDefault();
+  const submitBtn = document.getElementById('settings-submit-btn');
   const settings = {};
   document.querySelectorAll('[id^="setting-"]').forEach(input => {
     const key = input.id.replace('setting-', '');
-    settings[key] = input.value;
+    settings[key] = input.value.trim();
   });
 
   try {
-    const res = await fetch('/api/admin/settings', {
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Saving...';
+    }
+    await fetchMutate('/api/admin/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings)
     });
-    if (!res.ok) throw new Error('Failed to save');
+    invalidateShowroomCache();
     showAdminToast('Settings saved!', 'success');
   } catch (err) {
     showAdminToast(err.message, 'error');
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Save Settings';
+    }
   }
 }
 
 async function changePassword(e) {
   e.preventDefault();
+  const submitBtn = document.getElementById('password-submit-btn');
   const current = document.getElementById('current-password').value;
   const newPass = document.getElementById('new-password').value;
-  const confirm = document.getElementById('confirm-password').value;
+  const confirmPass = document.getElementById('confirm-password').value;
 
-  if (newPass !== confirm) {
+  if (newPass.length < 8) {
+    showAdminToast('New password must be at least 8 characters long', 'error');
+    return;
+  }
+  if (newPass !== confirmPass) {
     showAdminToast('Passwords do not match', 'error');
     return;
   }
 
   try {
-    const res = await fetch('/api/admin/change-password', {
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Updating...';
+    }
+    await fetchMutate('/api/admin/change-password', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ currentPassword: current, newPassword: newPass })
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
     showAdminToast('Password changed!', 'success');
-    document.getElementById('password-form').reset();
+    document.getElementById('password-form')?.reset();
   } catch (err) {
     showAdminToast(err.message, 'error');
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Change Password';
+    }
   }
 }
 
 // ===== IMAGE UPLOAD HELPERS =====
-function setupImageUpload(inputId, areaId, previewId) {
+function setupCategoryImageUpload(inputId, areaId, previewId) {
   const input = document.getElementById(inputId);
   const area = document.getElementById(areaId);
   const preview = document.getElementById(previewId);
-  if (!input || !area) return;
+  if (!input || !area || !preview) return;
 
   area.addEventListener('dragover', (e) => { e.preventDefault(); area.classList.add('dragover'); });
   area.addEventListener('dragleave', () => area.classList.remove('dragover'));
   area.addEventListener('drop', (e) => {
     e.preventDefault();
     area.classList.remove('dragover');
-    if (e.dataTransfer.files.length > 0) {
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       input.files = e.dataTransfer.files;
-      showImagePreviews(input.files, preview, false);
+      renderCategorySelectedPreview(input.files[0], preview);
     }
   });
 
   input.addEventListener('change', () => {
-    showImagePreviews(input.files, preview, false);
+    if (input.files && input.files[0]) {
+      renderCategorySelectedPreview(input.files[0], preview);
+    }
   });
+}
+
+function renderCategorySelectedPreview(file, preview) {
+  if (!file || !file.type.startsWith('image/') || file.type === 'image/svg+xml') {
+    showAdminToast('Please upload a JPG, PNG, GIF, or WebP image', 'error');
+    return;
+  }
+  removeCategoryImage = false;
+  preview.innerHTML = '';
+  const div = document.createElement('div');
+  div.className = 'image-preview-item';
+  div.innerHTML = `
+    <img src="" alt="Preview">
+    <button type="button" class="image-preview-remove" onclick="clearCategoryImagePreview()" title="Remove Image"><i class="fa-solid fa-xmark"></i></button>
+  `;
+  preview.appendChild(div);
+  const imgEl = div.querySelector('img');
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    if (imgEl) imgEl.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
 }
 
 function setupMultiImageUpload(inputId, areaId, previewId) {
   const input = document.getElementById(inputId);
   const area = document.getElementById(areaId);
   const preview = document.getElementById(previewId);
-  if (!input || !area) return;
+  if (!input || !area || !preview) return;
 
   area.addEventListener('dragover', (e) => { e.preventDefault(); area.classList.add('dragover'); });
   area.addEventListener('dragleave', () => area.classList.remove('dragover'));
@@ -1471,58 +1948,55 @@ function setupMultiImageUpload(inputId, areaId, previewId) {
   input.addEventListener('change', () => {
     if (input.files && input.files.length > 0) {
       handleNewMultiFiles(input.files, preview);
-      input.value = ''; // Reset so user can click and select more images without restriction
+      input.value = '';
     }
   });
 }
 
 function handleNewMultiFiles(files, preview) {
+  let rejectedSvg = false;
   Array.from(files).forEach(file => {
-    if (!file.type.startsWith('image/')) return;
+    if (!file.type.startsWith('image/') || file.type === 'image/svg+xml') {
+      if (file.type === 'image/svg+xml') rejectedSvg = true;
+      return;
+    }
+
     const fileId = Date.now() + '-' + Math.random().toString(36).substring(2, 9);
-    newProductFiles.push({ id: fileId, file: file });
+    newProductFiles.push({ id: fileId, file });
 
+    const existingCount = preview.querySelectorAll('.image-preview-item').length;
+    const isFirstTile = existingCount === 0;
+
+    // Synchronously append placeholder tile so selection order is 100% deterministic
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = buildProductImageTileHTML({
+      fileId,
+      src: '',
+      isPrimary: isFirstTile,
+      index: existingCount
+    }).trim();
+    const tile = wrapper.firstElementChild;
+    preview.appendChild(tile);
+
+    const imgEl = tile.querySelector('img');
     const reader = new FileReader();
     reader.onload = (e) => {
-      const div = document.createElement('div');
-      div.className = 'image-preview-item';
-      div.dataset.fileId = fileId;
-      div.innerHTML = `
-        <img src="${e.target.result}" alt="Preview">
-        <span class="image-order-badge"></span>
-        <button type="button" class="image-preview-remove" onclick="removeNewProductImage('${fileId}', this)"><i class="fa-solid fa-xmark"></i></button>
-      `;
-      preview.appendChild(div);
-      reindexAllImageBadges();
+      if (imgEl) imgEl.src = e.target.result;
+      refreshProductLivePreview();
     };
     reader.readAsDataURL(file);
   });
-}
 
-function showImagePreviews(files, container, append = false) {
-  if (!append) container.innerHTML = '';
-  Array.from(files).forEach(file => {
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const div = document.createElement('div');
-      div.className = 'image-preview-item';
-      div.innerHTML = `
-        <img src="${e.target.result}" alt="Preview">
-        <button type="button" class="image-preview-remove" onclick="this.parentElement.remove()"><i class="fa-solid fa-xmark"></i></button>
-      `;
-      container.appendChild(div);
-    };
-    reader.readAsDataURL(file);
-  });
+  if (rejectedSvg) {
+    showAdminToast('SVG files are not supported; please upload PNG, JPG, or WebP.', 'error');
+  }
+  reindexAllImageBadges();
 }
 
 // ===== INQUIRIES PAGE =====
-let allInquiries = [];
-let currentInquiryFilter = 'all';
-
 async function loadInquiriesPage(container) {
   try {
-    allInquiries = await fetchAPI('/api/admin/inquiries');
+    allInquiries = (await fetchAPI('/api/admin/inquiries')) || [];
     const unreadCount = allInquiries.filter(i => i.status === 'unread').length;
     updateInquiriesBadge(unreadCount);
 
@@ -1532,9 +2006,9 @@ async function loadInquiriesPage(container) {
           <div style="display:flex; align-items:center; gap:12px;">
             <h3 class="admin-card-title">Customer Inquiries</h3>
             <span class="admin-count-pill" id="inquiries-total-badge">${allInquiries.length}</span>
-            ${unreadCount > 0 ? `<span class="inquiry-status-pill unread" id="inquiries-unread-badge">${unreadCount} Unread</span>` : ''}
+            <span class="inquiry-status-pill unread" id="inquiries-unread-badge" style="${unreadCount > 0 ? '' : 'display:none;'}">${unreadCount} Unread</span>
           </div>
-          <button class="btn-admin btn-admin-secondary" onclick="loadInquiriesPage(document.getElementById('admin-content'))">
+          <button type="button" class="btn-admin btn-admin-secondary" onclick="loadInquiriesPage(document.getElementById('admin-content'))">
             <i class="fa-solid fa-rotate"></i> Refresh
           </button>
         </div>
@@ -1547,31 +2021,60 @@ async function loadInquiriesPage(container) {
           </div>
 
           <div class="admin-filter-controls">
-            <button type="button" class="btn-inquiry-tab active" data-status="all" onclick="setInquiryTab('all')">
+            <button type="button" class="btn-inquiry-tab ${currentInquiryFilter === 'all' ? 'active' : ''}" data-status="all" onclick="setInquiryTab('all')">
               All (${allInquiries.length})
             </button>
-            <button type="button" class="btn-inquiry-tab" data-status="unread" onclick="setInquiryTab('unread')">
+            <button type="button" class="btn-inquiry-tab ${currentInquiryFilter === 'unread' ? 'active' : ''}" data-status="unread" onclick="setInquiryTab('unread')">
               Unread (${unreadCount})
             </button>
-            <button type="button" class="btn-inquiry-tab" data-status="read" onclick="setInquiryTab('read')">
+            <button type="button" class="btn-inquiry-tab ${currentInquiryFilter === 'read' ? 'active' : ''}" data-status="read" onclick="setInquiryTab('read')">
               Read (${allInquiries.filter(i => i.status === 'read').length})
             </button>
-            <button type="button" class="btn-inquiry-tab" data-status="replied" onclick="setInquiryTab('replied')">
+            <button type="button" class="btn-inquiry-tab ${currentInquiryFilter === 'replied' ? 'active' : ''}" data-status="replied" onclick="setInquiryTab('replied')">
               Replied (${allInquiries.filter(i => i.status === 'replied').length})
             </button>
           </div>
         </div>
 
         <div style="padding: 24px;">
-          <div id="inquiries-list-container" class="inquiries-grid">
-            ${renderInquiriesList(allInquiries)}
-          </div>
+          <div id="inquiries-list-container" class="inquiries-grid"></div>
         </div>
       </div>
     `;
+
+    filterInquiries();
   } catch (err) {
     container.innerHTML = '<p>Failed to load customer inquiries</p>';
   }
+}
+
+function refreshInquiryCountsUI() {
+  const totalCount = allInquiries.length;
+  const unreadCount = allInquiries.filter(i => i.status === 'unread').length;
+  const readCount = allInquiries.filter(i => i.status === 'read').length;
+  const repliedCount = allInquiries.filter(i => i.status === 'replied').length;
+
+  updateInquiriesBadge(unreadCount);
+
+  const totalBadge = document.getElementById('inquiries-total-badge');
+  if (totalBadge) totalBadge.textContent = String(totalCount);
+
+  const unreadBadge = document.getElementById('inquiries-unread-badge');
+  if (unreadBadge) {
+    unreadBadge.textContent = `${unreadCount} Unread`;
+    unreadBadge.style.display = unreadCount > 0 ? '' : 'none';
+  }
+
+  const labelMap = {
+    all: `All (${totalCount})`,
+    unread: `Unread (${unreadCount})`,
+    read: `Read (${readCount})`,
+    replied: `Replied (${repliedCount})`
+  };
+  document.querySelectorAll('.btn-inquiry-tab').forEach(btn => {
+    const key = btn.dataset.status;
+    if (key && labelMap[key]) btn.textContent = labelMap[key];
+  });
 }
 
 function setInquiryTab(status) {
@@ -1589,7 +2092,7 @@ function filterInquiries() {
 
   const filtered = allInquiries.filter(inq => {
     const matchesStatus = currentInquiryFilter === 'all' || inq.status === currentInquiryFilter;
-    const searchTarget = `${inq.name} ${inq.email} ${inq.phone || ''} ${inq.company || ''} ${inq.message}`.toLowerCase();
+    const searchTarget = `${inq.name || ''} ${inq.email || ''} ${inq.phone || ''} ${inq.company || ''} ${inq.message || ''}`.toLowerCase();
     const matchesSearch = !query || searchTarget.includes(query);
     return matchesStatus && matchesSearch;
   });
@@ -1609,17 +2112,19 @@ function renderInquiriesList(list) {
   }
 
   return list.map(inq => {
-    const initial = (inq.name || 'C').charAt(0).toUpperCase();
-    const isUnread = inq.status === 'unread';
-    const isReplied = inq.status === 'replied';
-    const statusLabel = inq.status.charAt(0).toUpperCase() + inq.status.slice(1);
-    const cleanPhone = (inq.phone || '').replace(/[^0-9+]/g, '');
+    const initial = String(inq.name || 'C').trim().charAt(0).toUpperCase() || 'C';
+    const safeStatus = ['unread', 'read', 'replied'].includes(inq.status) ? inq.status : 'unread';
+    const isUnread = safeStatus === 'unread';
+    const isReplied = safeStatus === 'replied';
+    const statusLabel = safeStatus.charAt(0).toUpperCase() + safeStatus.slice(1);
+    const cleanPhone = String(inq.phone || '').replace(/[^0-9+]/g, '');
+    const waDigits = cleanPhone.replace(/\+/g, '');
 
     return `
-      <div class="inquiry-card ${inq.status}" id="inquiry-card-${inq.id}">
+      <div class="inquiry-card ${safeStatus}" id="inquiry-card-${Number(inq.id)}">
         <div class="inquiry-header">
           <div class="inquiry-sender">
-            <div class="inquiry-avatar">${initial}</div>
+            <div class="inquiry-avatar">${escHTML(initial)}</div>
             <div class="inquiry-sender-meta">
               <h4>
                 ${escHTML(inq.name)}
@@ -1630,56 +2135,56 @@ function renderInquiriesList(list) {
           </div>
 
           <div class="inquiry-badges">
-            <span class="inquiry-status-pill ${inq.status}">
+            <span class="inquiry-status-pill ${safeStatus}">
               <i class="fa-solid fa-circle" style="font-size:0.5rem;"></i>
-              ${statusLabel}
+              ${escHTML(statusLabel)}
             </span>
           </div>
         </div>
 
         <div class="inquiry-details-row">
-          <a href="mailto:${escHTML(inq.email)}?subject=Re:%20Island%20Nutrition%20Inquiry" class="inquiry-contact-link" title="Send email">
+          <a href="mailto:${encodeURIComponent(inq.email || '')}?subject=Re:%20Island%20Nutrition%20Inquiry" class="inquiry-contact-link" title="Send email">
             <i class="fa-regular fa-envelope" style="color:var(--admin-accent);"></i> ${escHTML(inq.email)}
           </a>
           ${inq.phone ? `
             <a href="tel:${escHTML(cleanPhone)}" class="inquiry-contact-link" title="Call phone">
               <i class="fa-solid fa-phone" style="color:#10b981;"></i> ${escHTML(inq.phone)}
             </a>
-            <a href="https://wa.me/${escHTML(cleanPhone.replace('+', ''))}" target="_blank" class="inquiry-contact-link" title="Chat on WhatsApp" style="color:#25d366;">
-              <i class="fa-brands fa-whatsapp"></i> WhatsApp
-            </a>
+            ${waDigits ? `
+              <a href="https://wa.me/${escHTML(waDigits)}" target="_blank" rel="noopener noreferrer" class="inquiry-contact-link" title="Chat on WhatsApp" style="color:#25d366;">
+                <i class="fa-brands fa-whatsapp"></i> WhatsApp
+              </a>
+            ` : ''}
           ` : ''}
         </div>
 
-        <div class="inquiry-message-box">
-          ${escHTML(inq.message)}
-        </div>
+        <div class="inquiry-message-box">${escHTML(inq.message)}</div>
 
         <div class="inquiry-actions">
           <div class="inquiry-actions-group">
-            <a href="mailto:${escHTML(inq.email)}?subject=Re:%20Island%20Nutrition%20Inquiry" class="btn-admin btn-admin-primary" style="padding:6px 14px; font-size:0.82rem;" onclick="updateInquiryStatus(${inq.id}, 'replied')">
+            <a href="mailto:${encodeURIComponent(inq.email || '')}?subject=Re:%20Island%20Nutrition%20Inquiry" class="btn-admin btn-admin-primary" style="padding:6px 14px; font-size:0.82rem;" onclick="updateInquiryStatus(${Number(inq.id)}, 'replied')">
               <i class="fa-solid fa-reply" style="margin-right:6px;"></i> Reply via Email
             </a>
-            
+
             ${isUnread ? `
-              <button type="button" class="btn-admin btn-admin-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="updateInquiryStatus(${inq.id}, 'read')">
+              <button type="button" class="btn-admin btn-admin-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="updateInquiryStatus(${Number(inq.id)}, 'read')">
                 <i class="fa-regular fa-circle-check" style="margin-right:5px;"></i> Mark as Read
               </button>
             ` : `
-              <button type="button" class="btn-admin btn-admin-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="updateInquiryStatus(${inq.id}, 'unread')">
+              <button type="button" class="btn-admin btn-admin-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="updateInquiryStatus(${Number(inq.id)}, 'unread')">
                 <i class="fa-regular fa-envelope" style="margin-right:5px;"></i> Mark as Unread
               </button>
             `}
 
             ${!isReplied ? `
-              <button type="button" class="btn-admin btn-admin-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="updateInquiryStatus(${inq.id}, 'replied')">
+              <button type="button" class="btn-admin btn-admin-secondary" style="padding:6px 12px; font-size:0.82rem;" onclick="updateInquiryStatus(${Number(inq.id)}, 'replied')">
                 <i class="fa-solid fa-check-double" style="margin-right:5px;"></i> Mark as Replied
               </button>
             ` : ''}
           </div>
 
           <div>
-            <button type="button" class="btn-table btn-table-delete" style="padding:6px 10px;" onclick="deleteInquiry(${inq.id}, '${escHTML(inq.name.replace(/'/g, "\\'"))}')" title="Delete Inquiry">
+            <button type="button" class="btn-table btn-table-delete" style="padding:6px 10px;" onclick="deleteInquiry(${Number(inq.id)})" title="Delete Inquiry">
               <i class="fa-solid fa-trash-can"></i>
             </button>
           </div>
@@ -1691,20 +2196,16 @@ function renderInquiriesList(list) {
 
 async function updateInquiryStatus(id, newStatus) {
   try {
-    const res = await fetch(`/api/admin/inquiries/${id}/status`, {
+    await fetchMutate(`/api/admin/inquiries/${id}/status`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: newStatus })
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to update status');
 
-    const inq = allInquiries.find(i => i.id === id);
+    const inq = allInquiries.find(i => Number(i.id) === Number(id));
     if (inq) inq.status = newStatus;
 
-    const unreadCount = allInquiries.filter(i => i.status === 'unread').length;
-    updateInquiriesBadge(unreadCount);
-
+    refreshInquiryCountsUI();
     showAdminToast(`Inquiry marked as ${newStatus}`, 'success');
     filterInquiries();
   } catch (err) {
@@ -1712,18 +2213,16 @@ async function updateInquiryStatus(id, newStatus) {
   }
 }
 
-async function deleteInquiry(id, senderName) {
+async function deleteInquiry(id) {
+  const inq = allInquiries.find(i => Number(i.id) === Number(id));
+  const senderName = inq ? inq.name : `#${id}`;
   if (!confirm(`Are you sure you want to delete inquiry from "${senderName}"?`)) return;
 
   try {
-    const res = await fetch(`/api/admin/inquiries/${id}`, { method: 'DELETE' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Failed to delete');
+    await fetchMutate(`/api/admin/inquiries/${id}`, { method: 'DELETE' });
+    allInquiries = allInquiries.filter(i => Number(i.id) !== Number(id));
 
-    allInquiries = allInquiries.filter(i => i.id !== id);
-    const unreadCount = allInquiries.filter(i => i.status === 'unread').length;
-    updateInquiriesBadge(unreadCount);
-
+    refreshInquiryCountsUI();
     showAdminToast('Inquiry deleted', 'success');
     filterInquiries();
   } catch (err) {
@@ -1733,22 +2232,41 @@ async function deleteInquiry(id, senderName) {
 
 // ===== UTILITY FUNCTIONS =====
 async function fetchAPI(url) {
-  const res = await fetch(url);
+  const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) {
     if (res.status === 401) {
       if (!isLoginPage()) {
         window.location.href = '/admin/login.html';
       }
-      return;
+      return null;
     }
-    throw new Error('Request failed');
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.error || 'Request failed');
   }
   return res.json();
 }
 
+async function fetchMutate(url, options = {}) {
+  const res = await fetch(url, options);
+  if (res.status === 401) {
+    if (!isLoginPage()) {
+      window.location.href = '/admin/login.html';
+    }
+    throw new Error('Session expired. Please sign in again.');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Operation failed');
+  }
+  return data;
+}
+
 function formatDate(dateStr) {
   if (!dateStr) return '';
-  const date = new Date(dateStr);
+  const isoStr = String(dateStr).includes('T') ? dateStr : String(dateStr).replace(' ', 'T') + 'Z';
+  const date = new Date(isoStr);
+  if (isNaN(date.getTime())) return String(dateStr);
+
   const now = new Date();
   const diff = now - date;
   const mins = Math.floor(diff / 60000);
@@ -1762,9 +2280,25 @@ function formatDate(dateStr) {
   return date.toLocaleDateString();
 }
 
+function sanitizeHexColor(val, fallback = '#10b981') {
+  if (!val || typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  if (/^#[0-9A-Fa-f]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^#[0-9A-Fa-f]{3}$/.test(trimmed)) {
+    const r = trimmed[1], g = trimmed[2], b = trimmed[3];
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return fallback;
+}
+
 function escHTML(str) {
-  if (!str) return '';
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function showAdminToast(message, type = 'success') {
@@ -1775,13 +2309,19 @@ function showAdminToast(message, type = 'success') {
     document.body.appendChild(toast);
   }
 
+  if (adminToastTimer) {
+    clearTimeout(adminToastTimer);
+    adminToastTimer = null;
+  }
+
   toast.textContent = message;
   toast.className = `admin-toast ${type}`;
   requestAnimationFrame(() => {
     toast.classList.add('show');
   });
 
-  setTimeout(() => {
+  adminToastTimer = setTimeout(() => {
     toast.classList.remove('show');
-  }, 3000);
+    adminToastTimer = null;
+  }, 3200);
 }

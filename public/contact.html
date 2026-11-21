@@ -5,6 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Contact Us - Island Nutrition</title>
   <meta name="description" content="Get in touch with Island Nutrition. Ask about our supplement showroom, product specifications, or wholesale partnerships.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Island Nutrition">
+  <meta property="og:title" content="Contact Island Nutrition - Product & Wholesale Inquiries">
+  <meta property="og:description" content="Reach out to Island Nutrition for supplement specifications, distributor opportunities, or wholesale partnerships.">
+  <meta property="og:image" content="/assets/images/island-logo-white.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="/assets/images/favicon.png">
   <script>
     (function() {
@@ -22,7 +28,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></noscript>
-  <link rel="stylesheet" href="/css/style.css?v=8.4">
+  <link rel="stylesheet" href="/css/style.css?v=9.0">
 </head>
 <body>
 
@@ -116,6 +122,18 @@
             </div>
 
             <div class="inquiry-field-group inquiry-field-full">
+              <label for="contact-topic" class="inquiry-field-label">Inquiry Topic</label>
+              <div class="inquiry-input-wrap">
+                <i class="fa-solid fa-tag inquiry-field-icon"></i>
+                <select id="contact-topic" name="topic" class="inquiry-input">
+                  <option value="Product Information">Product Information &amp; Specifications</option>
+                  <option value="Distributor & Wholesale Partnership">Distributor &amp; Wholesale Partnership</option>
+                  <option value="General Support">General Inquiry</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="inquiry-field-group inquiry-field-full">
               <label for="contact-message" class="inquiry-field-label">Write A Message *</label>
               <div class="inquiry-input-wrap">
                 <i class="fa-regular fa-comment-dots inquiry-field-icon textarea-icon"></i>
@@ -182,8 +200,8 @@
         <div class="footer-col">
           <h4>Connect</h4>
           <ul>
-            <li><a href="#">Instagram</a></li>
             <li><a href="mailto:info@island-nutrition.co">info@island-nutrition.co</a></li>
+            <li><a href="/contact.html">Wholesale &amp; Inquiries</a></li>
           </ul>
         </div>
       </div>
@@ -201,13 +219,6 @@
 
   <button class="back-to-top" aria-label="Back to top"><i class="fa-solid fa-arrow-up"></i></button>
 
-  <script src="/js/app.js?v=8.3"></script>
-  <script>
-    function handleContactSubmit(e) {
-      e.preventDefault();
-      showToast('Thank you! Your message has been sent successfully.', 'success');
-      e.target.reset();
-    }
-  </script>
+  <script src="/js/app.js?v=9.2"></script>
 </body>
 </html>

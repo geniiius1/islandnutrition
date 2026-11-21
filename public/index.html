@@ -5,7 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Island Nutrition - Quality Supplements Showroom</title>
   <meta name="description" content="Island Nutrition — Quality supplements crafted for peak performance. Explore our curated collection of proteins, pre-workouts, vitamins, and more.">
-  <meta name="keywords" content="nutrition, supplements, protein, pre-workout, vitamins, island nutrition">
+  <meta name="keywords" content="nutrition, supplements, protein, pre-workout, vitamins, island nutrition, swedish supplements">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Island Nutrition">
+  <meta property="og:title" content="Island Nutrition - Quality Supplements Showroom">
+  <meta property="og:description" content="Quality supplements crafted in Sweden for peak performance. Explore our curated collection of proteins, pre-workouts, amino acids, vitamins, and more.">
+  <meta property="og:image" content="/uploads/product_whey-x3-chocolate-muffin.png">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="/assets/images/favicon.png">
   <script>
     (function() {
@@ -21,11 +27,11 @@
   <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
   <!-- Google Fonts loaded directly in parallel -->
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap">
-  <!-- Preload hero product image for instant first paint -->
-  <link rel="preload" href="/uploads/product_pwo_x-shred.webp?v=4.0" as="image" type="image/webp" fetchpriority="high">
+  <!-- Preload Slide 1 hero product image for instant zero-CLS first paint -->
+  <link rel="preload" href="/uploads/product_whey-x3-chocolate-muffin.png?v=5.0" as="image" type="image/png" fetchpriority="high">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></noscript>
-  <link rel="stylesheet" href="/css/style.css?v=8.4">
+  <link rel="stylesheet" href="/css/style.css?v=9.5">
 </head>
 <body>
 
@@ -79,25 +85,25 @@
       <div class="hero-content-col">
         <!-- Dynamic Product Content Stage -->
         <div class="hero-info-stage">
-          <div class="hero-badge" id="hero-badge" style="border-color: rgba(132, 204, 22, 0.45); box-shadow: 0 4px 16px rgba(132, 204, 22, 0.18);">
-            <span class="hero-badge-dot" id="hero-badge-dot" style="background: #84cc16; box-shadow: 0 0 10px #84cc16;"></span>
-            <span id="hero-badge-text">Pre-Workout • NEW RELEASE</span>
+          <div class="hero-badge" id="hero-badge" style="border-color: rgba(6, 214, 160, 0.45); box-shadow: 0 4px 16px rgba(6, 214, 160, 0.18);">
+            <span class="hero-badge-dot" id="hero-badge-dot" style="background: #06d6a0; box-shadow: 0 0 10px #06d6a0;"></span>
+            <span id="hero-badge-text">Whey Protein • NEW</span>
           </div>
 
           <h1 class="hero-title" id="hero-title">
-            <span class="hero-title-prefix" id="hero-title-prefix">PRE-WORKOUT</span>
-            <span class="gradient-text hero-title-main" id="hero-product-name">X-SHRED PRE-WORKOUT</span>
+            <span class="hero-title-prefix" id="hero-title-prefix">WHEY PROTEIN</span>
+            <span class="gradient-text hero-title-main hero-title-2line" id="hero-product-name">WHEY X3 Protein Complex</span>
           </h1>
 
           <p class="hero-description" id="hero-product-desc">
-            Pre-Workout Thermogenic Formula — Shred • Focus • Energy • 35 Servings
+            Triple-Source Whey Protein — 22g Protein • 3.9g Carbs • 1.4g Fat • 67 Servings
           </p>
 
           <!-- Live Product Quick Specs -->
           <div class="hero-specs-row" id="hero-specs-row">
-            <div class="hero-spec-pill"><i class="fa-solid fa-fire-flame-curved"></i> <span id="hero-spec-1">35 Servings</span></div>
-            <div class="hero-spec-pill"><i class="fa-solid fa-weight-scale"></i> <span id="hero-spec-2">320g</span></div>
-            <div class="hero-spec-pill flavor-spec"><span class="flavor-dot" style="background: #84cc16;"></span> <span id="hero-spec-3">Ice Tea Lime</span></div>
+            <div class="hero-spec-pill"><i class="fa-solid fa-fire-flame-curved"></i> <span id="hero-spec-1">67 Servings</span></div>
+            <div class="hero-spec-pill"><i class="fa-solid fa-weight-scale"></i> <span id="hero-spec-2">2000g</span></div>
+            <div class="hero-spec-pill flavor-spec"><span class="flavor-dot" style="background: #78350f;"></span> <span id="hero-spec-3">Chocolate Muffin</span></div>
           </div>
         </div>
 
@@ -105,7 +111,7 @@
         <div class="hero-controls-stage">
           <!-- Action Buttons -->
           <div class="hero-actions">
-            <a href="/product.html?slug=x-shred-pre-workout" class="btn btn-primary btn-lg" id="hero-primary-cta">
+            <a href="/product.html?id=242" class="btn btn-primary btn-lg" id="hero-primary-cta">
               <span>View Product</span> <i class="fa-solid fa-arrow-right" style="margin-left:8px;"></i>
             </a>
             <a href="/products.html" class="btn btn-secondary btn-lg" id="hero-explore-all-btn">
@@ -123,15 +129,11 @@
                 <i class="fa-solid fa-chevron-right"></i>
               </button>
             </div>
-            <div class="hero-slider-dots" id="hero-slider-dots">
-              <button class="hero-dot active" data-index="0" aria-label="Go to slide 1"></button>
-              <button class="hero-dot" data-index="1" aria-label="Go to slide 2"></button>
-              <button class="hero-dot" data-index="2" aria-label="Go to slide 3"></button>
-              <button class="hero-dot" data-index="3" aria-label="Go to slide 4"></button>
-              <button class="hero-dot" data-index="4" aria-label="Go to slide 5"></button>
+            <div class="hero-slider-dots hero-slider-dots--compact" id="hero-slider-dots">
+              <button type="button" class="hero-dot active" data-index="0" aria-label="Go to slide 1"></button>
             </div>
             <div class="hero-slider-counter">
-              <span id="hero-curr-slide">01</span><span class="counter-sep">/</span><span id="hero-total-slides">05</span>
+              <span id="hero-curr-slide">01</span><span class="counter-sep">/</span><span id="hero-total-slides">12</span>
             </div>
           </div>
 
@@ -146,23 +148,23 @@
       <div class="hero-visual-col">
         <div class="hero-stage" id="hero-stage">
           <!-- Ambient Radial Halo -->
-          <div class="hero-aura-glow" id="hero-aura-glow" style="background: radial-gradient(circle, rgba(132, 204, 22, 0.35) 0%, rgba(132, 204, 22, 0.08) 55%, transparent 70%);"></div>
+          <div class="hero-aura-glow" id="hero-aura-glow" style="background: radial-gradient(circle, rgba(6, 214, 160, 0.35) 0%, rgba(6, 214, 160, 0.08) 55%, transparent 70%);"></div>
 
           <!-- Floating Micro-Badges -->
           <div class="hero-floating-chip chip-top" id="hero-chip-top">
             <i class="fa-solid fa-shield-halved"></i>
-            <span id="hero-chip-top-text">Elite Formula</span>
+            <span id="hero-chip-top-text">NEW Formula</span>
           </div>
 
           <div class="hero-floating-chip chip-bottom" id="hero-chip-bottom">
             <i class="fa-solid fa-droplet"></i>
-            <span id="hero-chip-bottom-text">Ice Tea Lime</span>
+            <span id="hero-chip-bottom-text">Chocolate Muffin</span>
           </div>
 
           <!-- Product Image Stage with 3D Float -->
           <div class="hero-product-stage-wrap">
-            <a href="/product.html?slug=x-shred-pre-workout" id="hero-product-link" class="hero-product-link" aria-label="View featured product">
-              <img src="/uploads/product_pwo_x-shred.webp" alt="X-SHRED Pre-Workout" id="hero-product-img" class="hero-product-img" width="994" height="1140" fetchpriority="high">
+            <a href="/product.html?slug=whey-x3-chocolate-muffin" id="hero-product-link" class="hero-product-link" aria-label="View featured product">
+              <img src="/uploads/product_whey-x3-chocolate-muffin.png?v=5.0" alt="Whey X3 Chocolate Muffin" id="hero-product-img" class="hero-product-img" fetchpriority="high">
             </a>
             <div class="hero-ground-shadow" id="hero-ground-shadow"></div>
           </div>
@@ -224,16 +226,16 @@
           <p>From professional athletes to fitness enthusiasts, our supplements are trusted by thousands who demand nothing but the best for their bodies.</p>
           <div class="about-stats">
             <div class="about-stat">
-              <div class="about-stat-number">50+</div>
-              <div class="about-stat-label">Products</div>
+              <div class="about-stat-number">25+</div>
+              <div class="about-stat-label">Formulations</div>
             </div>
             <div class="about-stat">
               <div class="about-stat-number">100%</div>
-              <div class="about-stat-label">Quality</div>
+              <div class="about-stat-label">Swedish Quality</div>
             </div>
             <div class="about-stat">
-              <div class="about-stat-number">24/7</div>
-              <div class="about-stat-label">Support</div>
+              <div class="about-stat-number">Halal</div>
+              <div class="about-stat-label">Suitable</div>
             </div>
           </div>
         </div>
@@ -354,8 +356,8 @@
         <div class="footer-col">
           <h4>Connect</h4>
           <ul>
-            <li><a href="#">Instagram</a></li>
             <li><a href="mailto:info@island-nutrition.co">info@island-nutrition.co</a></li>
+            <li><a href="/contact.html">Wholesale &amp; Inquiries</a></li>
           </ul>
         </div>
       </div>
@@ -374,7 +376,7 @@
   <!-- Back to Top -->
   <button class="back-to-top" aria-label="Back to top"><i class="fa-solid fa-arrow-up"></i></button>
 
-  <script src="/js/app.js?v=8.3"></script>
+  <script src="/js/app.js?v=9.5"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
       initHeroSlider();
