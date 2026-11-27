@@ -289,7 +289,7 @@ function initNavSearch() {
 
   function renderDefaultView() {
     selectedIndex = -1;
-    const popularTags = ['Pre-Workout', 'Protein', 'Creatine', 'Mass Gainer', 'Vitamins'];
+    const popularTags = ['Performance Enhancer / PWO', 'Fat Burner', 'Protein', 'Creatine', 'Gainer', 'Vitamins'];
     const suggested = searchCatalog.slice(0, 4);
 
     let html = `
@@ -1912,7 +1912,8 @@ async function initHeroSlider() {
       return raw;
     }
     const catSlug = (p.category_slug || '').toLowerCase();
-    if (catSlug.includes('pre-workout')) return '#84cc16';
+    if (catSlug.includes('pre-workout') || catSlug.includes('performance') || catSlug.includes('pwo')) return '#84cc16';
+    if (catSlug.includes('fat-burner')) return '#ef4444';
     if (catSlug.includes('whey') || catSlug.includes('protein')) return '#06d6a0';
     if (catSlug.includes('mass') || catSlug.includes('gainer')) return '#f59e0b';
     if (catSlug.includes('creatine')) return '#f97316';

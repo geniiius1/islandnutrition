@@ -104,7 +104,43 @@ async function run() {
   const catsRes = await request('/api/categories');
   assert(prodsRes.status === 200 && Array.isArray(prodsRes.json), 'GET /api/products returns JSON array');
   assert(prodsRes.json.length === 27, `Catalog has the 27 productsDetails entries (got ${prodsRes.json.length})`);
-  assert(catsRes.status === 200 && catsRes.json.length === 7, `Catalog has 7 categories (got ${catsRes.json?.length})`);
+  assert(catsRes.status === 200 && catsRes.json.length === 8, `Catalog has 8 categories (got ${catsRes.json?.length})`);
+
+  // Verify category updates: Fat Burner, Performance Enhancer / PWO, Gainer, Vitamins & Minerals
+  const fatBurnerCat = (await request('/api/categories/fat-burner')).json;
+  const pwoCat = (await request('/api/categories/performance-enhancer-pwo')).json;
+  const gainerCat = (await request('/api/categories/gainer')).json;
+  const vitaminsCat = (await request('/api/categories/vitamins-minerals')).json;
+  const fatBurnerSlugs = (fatBurnerCat?.products || []).map(p => p.slug).sort();
+  const pwoSlugs = (pwoCat?.products || []).map(p => p.slug).sort();
+  const vitSlugs = (vitaminsCat?.products || []).map(p => p.slug);
+  assert(
+    fatBurnerCat && fatBurnerCat.name === 'Fat Burner'
+      && JSON.stringify(fatBurnerSlugs) === JSON.stringify(['cla', 'l-carnitine-synephrine', 'x-shred']),
+    `Fat Burner category has X-SHRED, L-CARNITINE + SYNEPHRINE, and CLA (got ${fatBurnerSlugs.join(', ')})`
+  );
+  assert(
+    pwoCat && pwoCat.name === 'Performance Enhancer / PWO'
+      && JSON.stringify(pwoSlugs) === JSON.stringify(['pwo-x7-tropical', 'pwo-x7-watermelon', 'testo-power']),
+    `Performance Enhancer / PWO category has PWO X7 (x2) and TESTO POWER (got ${pwoSlugs.join(', ')})`
+  );
+  assert(
+    gainerCat && gainerCat.name === 'Gainer' && (gainerCat.products || []).length === 3,
+    `Gainer category renamed cleanly with 3 X-GAINER products (got ${gainerCat?.name}, ${gainerCat?.products?.length})`
+  );
+  assert(
+    vitaminsCat && vitaminsCat.name === 'Vitamins & Minerals'
+      && !vitSlugs.includes('l-carnitine-synephrine') && !vitSlugs.includes('cla') && !vitSlugs.includes('testo-power')
+      && vitSlugs.length === 7,
+    `Vitamins & Minerals excludes L-CARNITINE, CLA, and TESTO POWER (${vitSlugs.length} products remaining)`
+  );
+  const legacyPwoCat = await request('/api/categories/pre-workout');
+  const legacyGainerCat = await request('/api/categories/mass-gainer');
+  assert(
+    legacyPwoCat.status === 200 && legacyPwoCat.json?.slug === 'performance-enhancer-pwo'
+      && legacyGainerCat.status === 200 && legacyGainerCat.json?.slug === 'gainer',
+    'Legacy category slugs (pre-workout, mass-gainer) resolve cleanly'
+  );
 
   assert(choco && choco.flavors.length === 1 && choco.flavors[0].flavor_name === 'Chocolate Muffin', 'Chocolate Muffin is its own product');
   assert(choco.ingredients.includes('Whey Complex') && choco.usage_instructions.includes('30 g'), 'Chocolate Muffin keeps ingredients and usage from its text file');

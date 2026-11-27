@@ -192,6 +192,11 @@ const LEGACY_PRODUCT_ALIASES = {
   'whey-x3-protein-complex': 'whey-x3-chocolate-muffin'
 };
 
+const LEGACY_CATEGORY_ALIASES = {
+  'pre-workout': 'performance-enhancer-pwo',
+  'mass-gainer': 'gainer'
+};
+
 function renderProductPageHtml(req, res) {
   const rawParam = req.query.id || req.query.slug;
   const aliasSlug = rawParam ? LEGACY_PRODUCT_ALIASES[String(rawParam).toLowerCase()] : null;
@@ -282,6 +287,13 @@ function renderProductPageHtml(req, res) {
 
 function renderCategoryPageHtml(req, res) {
   const rawParam = req.query.id || req.query.slug;
+  const aliasSlug = rawParam ? LEGACY_CATEGORY_ALIASES[String(rawParam).toLowerCase()] : null;
+  if (aliasSlug && db) {
+    const aliasedCat = db.prepare('SELECT id FROM categories WHERE slug = ?').get(aliasSlug);
+    if (aliasedCat) {
+      return res.redirect(301, `/category.html?id=${aliasedCat.id}`);
+    }
+  }
   const filePath = path.join(__dirname, 'public', 'category.html');
   if (!rawParam || !db) {
     return res.sendFile(filePath);
@@ -657,7 +669,8 @@ app.get('/api/categories', (req, res) => {
 });
 
 app.get('/api/categories/:idOrSlug', (req, res) => {
-  const param = req.params.idOrSlug;
+  const rawParam = req.params.idOrSlug;
+  const param = LEGACY_CATEGORY_ALIASES[String(rawParam).toLowerCase()] || rawParam;
   const cacheKey = `category_${param}`;
   const cached = getApiCache(cacheKey);
   if (cached) return res.json(cached);

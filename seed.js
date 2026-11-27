@@ -469,7 +469,7 @@ const CATEGORIES = [
     files: ['IN_WHEY_CHOCOLATE_MUFFIN.txt', 'IN_WHEY_SALTED_CARAMEL.txt', 'IN_WHEY_VANILLA_SWIRL.txt']
   },
   {
-    name: 'Mass Gainer',
+    name: 'Gainer',
     description: 'Protein and carbohydrate gainer shakes.',
     sort_order: 20,
     files: ['GAINER_CHOCOLATE.txt', 'GAINER_STRAW.RASP.txt', 'GAINER_VANILLA.PEAR.txt']
@@ -481,16 +481,22 @@ const CATEGORIES = [
     files: ['CREATINE_ORANGE_320x85.txt', 'CREATINE_WATERMELON_320x85.txt', 'CREATINE_PURE_320x110 (1).txt']
   },
   {
-    name: 'Pre-Workout',
-    description: 'Pre-workout formulas for energy, focus, and training performance.',
+    name: 'Performance Enhancer / PWO',
+    description: 'Performance enhancers and pre-workout formulas for energy, focus, and strength.',
     sort_order: 40,
-    files: ['PWOX7_TROPICAL_320x85.txt', 'PWOX7_WATERMELON_320x85.txt', 'X-SHRED_320x85.txt']
+    files: ['PWOX7_TROPICAL_320x85.txt', 'PWOX7_WATERMELON_320x85.txt', 'TESTOPRO_200x70.txt']
+  },
+  {
+    name: 'Fat Burner',
+    description: 'Thermogenic and fat-metabolism support formulas.',
+    sort_order: 45,
+    files: ['X-SHRED_320x85.txt', 'CARNITINE_SYNEPHRINE_180x71.txt', 'CLA_200x70.txt']
   },
   {
     name: 'Amino Acids',
     description: 'Amino acid formulas for training, pumps, and recovery.',
     sort_order: 50,
-    files: ['AMINO_ELECTROLYTES_320x85.txt', 'ARGININE_320x85.txt', 'GABA_THEANINE_180x71.txt', 'CARNITINE_SYNEPHRINE_180x71.txt']
+    files: ['AMINO_ELECTROLYTES_320x85.txt', 'ARGININE_320x85.txt', 'GABA_THEANINE_180x71.txt']
   },
   {
     name: 'Collagen & Joint',
@@ -505,7 +511,7 @@ const CATEGORIES = [
     files: [
       'IN_D3_K2_145x54.txt', 'C_VITAMIN_180x71.txt', 'B_Complex_150x71.txt',
       'MULTIWELL_180x71.txt', 'MAGNESIUMX4_150x71.txt', 'ZMA_200x70.txt',
-      'ASHWAGANDHA_150x71.txt', 'CLA_200x70.txt', 'TESTOPRO_200x70.txt'
+      'ASHWAGANDHA_150x71.txt'
     ]
   }
 ];
