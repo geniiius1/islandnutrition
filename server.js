@@ -232,7 +232,7 @@ function renderProductPageHtml(req, res) {
       ? `${product.name} (${product.first_flavor})`
       : product.name;
     const title = `${displayTitleName} - Island Nutrition`;
-    const desc = (product.short_description || product.description || 'Explore specifications, ingredients, and available flavors at Island Nutrition.').slice(0, 200);
+    const desc = (product.short_description || product.description || 'Explore nutrition facts, ingredients, and available flavors at Island Nutrition.').slice(0, 200);
     const imageUrl = product.primary_image
       ? `${baseUrl}${product.primary_image}`
       : `${baseUrl}/assets/images/island-logo-white.png`;
@@ -445,6 +445,112 @@ function parseImageScale(value) {
   if (!Number.isFinite(n) || n <= 0) return 1;
   const unit = n > 3 ? n / 100 : n;
   return Math.min(1.6, Math.max(0.6, Math.round(unit * 100) / 100));
+}
+
+function sanitizeNutritionFacts(rawInput) {
+  if (rawInput === undefined) return { provided: false, data: null };
+  if (rawInput === null || rawInput === '' || rawInput === 'null') return { provided: true, data: null };
+
+  let parsed = rawInput;
+  if (typeof rawInput === 'string') {
+    try {
+      parsed = JSON.parse(rawInput);
+    } catch (e) {
+      return { provided: false, data: null };
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') return { provided: true, data: null };
+
+  const cleanStr = (v, max = 300) => String(v === null || v === undefined ? '' : v).trim().slice(0, max);
+
+  const rawTables = Array.isArray(parsed.tables) ? parsed.tables : [];
+  const tables = rawTables.map(t => {
+    if (!t || typeof t !== 'object') return null;
+    const rawCols = Array.isArray(t.columns) ? t.columns.map(c => cleanStr(c, 80)).filter(Boolean) : [];
+    const columns = rawCols.length ? rawCols.slice(0, 6) : ['Per Serving'];
+    const rawRows = Array.isArray(t.rows) ? t.rows : [];
+    const rows = rawRows.map(r => {
+      if (!r || typeof r !== 'object') return null;
+      const name = cleanStr(r.name, 140);
+      if (!name) return null;
+      const values = columns.map((_, idx) => cleanStr(Array.isArray(r.values) ? r.values[idx] : '', 80) || '—');
+      return {
+        name,
+        nameSv: cleanStr(r.nameSv, 140),
+        note: cleanStr(r.note, 60),
+        indent: r.indent ? 1 : 0,
+        bold: Boolean(r.bold),
+        isEnergy: Boolean(r.isEnergy),
+        highlight: Boolean(r.highlight),
+        values
+      };
+    }).filter(Boolean);
+
+    if (!rows.length) return null;
+    const kind = t.kind === 'nutrition' ? 'nutrition' : 'active';
+    const style = t.style === 'horizontal' ? 'horizontal' : 'grid';
+    return {
+      kind,
+      style,
+      firstColumnLabel: cleanStr(t.firstColumnLabel, 80) || (kind === 'nutrition' ? 'Nutrient / Näringsämne' : 'Active / Aktiv'),
+      heading: cleanStr(t.heading, 100) || (kind === 'nutrition' ? 'Nutrition Facts' : 'Active Ingredients'),
+      headingSv: cleanStr(t.headingSv, 100),
+      columns,
+      rows
+    };
+  }).filter(Boolean);
+
+  if (!tables.length) return { provided: true, data: null };
+
+  const quickGuide = Array.isArray(parsed.quickGuide)
+    ? parsed.quickGuide.map(g => {
+        if (!g || typeof g !== 'object') return null;
+        const label = cleanStr(g.label, 60);
+        const detail = cleanStr(g.detail, 80);
+        if (!label && !detail) return null;
+        const allowedIcons = new Set(['scoop', 'shaker', 'sunmoon', 'workout', 'capsule', 'tablet', 'clock']);
+        const icon = allowedIcons.has(g.icon) ? g.icon : 'clock';
+        return { icon, label, detail };
+      }).filter(Boolean).slice(0, 4)
+    : [];
+
+  const footnotes = Array.isArray(parsed.footnotes)
+    ? parsed.footnotes.map(f => cleanStr(f, 350)).filter(Boolean).slice(0, 10)
+    : [];
+
+  return {
+    provided: true,
+    data: {
+      title: cleanStr(parsed.title, 80) || 'Nutrition Facts',
+      subtitle: cleanStr(parsed.subtitle, 80) || 'NÄRINGSVÄRDE',
+      tableStyle: parsed.tableStyle === 'horizontal' ? 'horizontal' : 'grid',
+      servingSize: cleanStr(parsed.servingSize, 80),
+      servingsPerContainer: cleanStr(parsed.servingsPerContainer, 40),
+      netWeight: cleanStr(parsed.netWeight, 40),
+      ean: cleanStr(parsed.ean, 32),
+      manufacturer: cleanStr(parsed.manufacturer, 200),
+      storageEn: cleanStr(parsed.storageEn, 300),
+      storageSv: cleanStr(parsed.storageSv, 300),
+      quickGuide,
+      tables,
+      footnotes,
+      caffeineNote: cleanStr(parsed.caffeineNote, 300),
+      allergens: cleanStr(parsed.allergens, 200)
+    }
+  };
+}
+
+function flattenNutritionToSpecs(nutritionData) {
+  if (!nutritionData || !Array.isArray(nutritionData.tables)) return [];
+  const specs = [];
+  nutritionData.tables.forEach(t => {
+    (t.rows || []).forEach(r => {
+      const label = r.nameSv ? `${r.name} / ${r.nameSv}` : r.name;
+      const fullLabel = r.note ? `${label} (${r.note})` : (r.indent ? `– ${label}` : label);
+      specs.push({ name: fullLabel, value: (r.values || []).join(' · ') });
+    });
+  });
+  return specs;
 }
 
 // ============================================================
@@ -773,6 +879,16 @@ app.get('/api/products/:idOrSlug', (req, res) => {
     'SELECT * FROM product_specs WHERE product_id = ? ORDER BY sort_order'
   ).all(product.id);
 
+  if (product.nutrition_facts && typeof product.nutrition_facts === 'string') {
+    try {
+      product.nutrition_facts = JSON.parse(product.nutrition_facts);
+    } catch (e) {
+      product.nutrition_facts = null;
+    }
+  } else {
+    product.nutrition_facts = null;
+  }
+
   product.flavors = db.prepare(
     'SELECT * FROM product_flavors WHERE product_id = ? ORDER BY rowid'
   ).all(product.id);
@@ -814,7 +930,7 @@ app.post('/api/admin/products', requireAuth, upload.array('images', 15), async (
       name, category_id, description, short_description,
       weight, servings, ingredients, usage_instructions,
       sort_order, is_featured, is_hero, is_new, badge_text, badge_color,
-      specs, flavors, primary_index, image_scales
+      specs, nutrition_facts, flavors, primary_index, image_scales
     } = req.body;
 
     if (!name || !String(name).trim() || !category_id) {
@@ -833,18 +949,22 @@ app.post('/api/admin/products', requireAuth, upload.array('images', 15), async (
       }
     }
 
-    const specsArr = specs ? JSON.parse(specs) : [];
+    const parsedNf = sanitizeNutritionFacts(nutrition_facts);
+    const specsArr = parsedNf.provided && parsedNf.data
+      ? flattenNutritionToSpecs(parsedNf.data)
+      : (specs ? JSON.parse(specs) : []);
+    const nutritionJson = parsedNf.provided && parsedNf.data ? JSON.stringify(parsedNf.data) : null;
     const flavorsArr = flavors ? JSON.parse(flavors) : [];
     const primaryIdx = Math.max(0, parseInt(primary_index, 10) || 0);
 
     const createTx = db.transaction(() => {
       const result = db.prepare(`
         INSERT INTO products (name, slug, category_id, description, short_description,
-          weight, servings, ingredients, usage_instructions, sort_order, is_featured, is_hero, is_new, badge_text, badge_color)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          weight, servings, ingredients, usage_instructions, nutrition_facts, sort_order, is_featured, is_hero, is_new, badge_text, badge_color)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         cleanName, slug, category_id, description || '', short_description || '',
-        weight || '', servings || '', ingredients || '', usage_instructions || '',
+        weight || '', servings || '', ingredients || '', usage_instructions || '', nutritionJson,
         parseInt(sort_order, 10) || 0,
         (is_featured === '1' || is_featured === 1 || is_featured === true || is_featured === 'true') ? 1 : 0,
         (is_hero === '1' || is_hero === 1 || is_hero === true || is_hero === 'true') ? 1 : 0,
@@ -913,7 +1033,7 @@ app.put('/api/admin/products/:id', requireAuth, upload.array('images', 15), asyn
       name, category_id, description, short_description,
       weight, servings, ingredients, usage_instructions,
       sort_order, is_featured, is_hero, is_new, badge_text, badge_color,
-      specs, flavors, keep_images, image_order, primary_index
+      specs, nutrition_facts, flavors, keep_images, image_order, primary_index
     } = req.body;
 
     if (!name || !String(name).trim() || !category_id) {
@@ -1053,19 +1173,46 @@ app.put('/api/admin/products/:id', requireAuth, upload.array('images', 15), asyn
         });
       }
 
-      // Update specs
-      if (specs !== undefined) {
+      // Update Nutrition Facts tables & sync flat product_specs
+      const parsedNf = sanitizeNutritionFacts(nutrition_facts);
+      if (parsedNf.provided) {
+        const nfJson = parsedNf.data ? JSON.stringify(parsedNf.data) : null;
+        db.prepare('UPDATE products SET nutrition_facts = ? WHERE id = ?').run(nfJson, productId);
+        const derivedSpecs = parsedNf.data ? flattenNutritionToSpecs(parsedNf.data) : [];
         db.prepare('DELETE FROM product_specs WHERE product_id = ?').run(productId);
-        if (specs) {
-          const specsArr = JSON.parse(specs);
+        if (derivedSpecs.length > 0) {
           const insertSpec = db.prepare(
             'INSERT INTO product_specs (product_id, spec_name, spec_value, sort_order) VALUES (?, ?, ?, ?)'
           );
-          specsArr.forEach((spec, i) => {
-            if (spec && spec.name && spec.value) {
-              insertSpec.run(productId, String(spec.name).trim(), String(spec.value).trim(), i);
-            }
+          derivedSpecs.forEach((spec, i) => {
+            insertSpec.run(productId, spec.name, spec.value, i);
           });
+        }
+      } else if (specs !== undefined) {
+        const prevSpecs = db.prepare(
+          'SELECT spec_name, spec_value FROM product_specs WHERE product_id = ? ORDER BY sort_order'
+        ).all(productId);
+        const nextSpecs = specs ? JSON.parse(specs) : [];
+        const cleanNextSpecs = Array.isArray(nextSpecs)
+          ? nextSpecs
+              .filter(spec => spec && spec.name && spec.value)
+              .map(spec => ({ name: String(spec.name).trim(), value: String(spec.value).trim() }))
+          : [];
+        const specsChanged = prevSpecs.length !== cleanNextSpecs.length || prevSpecs.some((row, idx) =>
+          row.spec_name !== cleanNextSpecs[idx].name || row.spec_value !== cleanNextSpecs[idx].value
+        );
+
+        db.prepare('DELETE FROM product_specs WHERE product_id = ?').run(productId);
+        if (cleanNextSpecs.length > 0) {
+          const insertSpec = db.prepare(
+            'INSERT INTO product_specs (product_id, spec_name, spec_value, sort_order) VALUES (?, ?, ?, ?)'
+          );
+          cleanNextSpecs.forEach((spec, i) => {
+            insertSpec.run(productId, spec.name, spec.value, i);
+          });
+        }
+        if (specsChanged) {
+          db.prepare('UPDATE products SET nutrition_facts = NULL WHERE id = ?').run(productId);
         }
       }
 
@@ -1302,6 +1449,7 @@ async function startServer() {
       servings TEXT,
       ingredients TEXT,
       usage_instructions TEXT,
+      nutrition_facts TEXT,
       sort_order INTEGER DEFAULT 0,
       is_featured BOOLEAN DEFAULT 0,
       is_hero INTEGER DEFAULT 0,
@@ -1372,6 +1520,7 @@ async function startServer() {
     db.exec('UPDATE products SET is_hero = 1 WHERE is_featured = 1');
   } catch (e) {}
   try { db.exec('ALTER TABLE product_images ADD COLUMN display_scale REAL DEFAULT 1'); } catch (e) {}
+  try { db.exec('ALTER TABLE products ADD COLUMN nutrition_facts TEXT;'); } catch (e) {}
 
   // High performance SQLite indexes
   db.exec(`

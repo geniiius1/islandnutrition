@@ -1059,22 +1059,132 @@ async function showProductForm(id = null) {
             <div id="variant-sync-helper" class="variant-sync-banner"></div>
           </section>
 
-          <details class="more-details" ${product && (product.ingredients || product.usage_instructions || (product.specs && product.specs.length)) ? 'open' : ''}>
-            <summary>Nutrition, ingredients, and how to use</summary>
-            <div class="form-group">
-              <label>Nutrition facts</label>
-              <div class="dynamic-rows" id="specs-rows"></div>
-              <button type="button" class="btn-add-row" onclick="addSpecRow()"><i class="fa-solid fa-plus" style="margin-right:4px;"></i> Add a row</button>
+          <section class="form-section nf-builder-section">
+            <div class="nf-builder-header">
+              <div>
+                <h4>5. Nutrition Facts &amp; Label Tables</h4>
+                <p class="section-help">Create and customize Nutrition Facts &amp; Active Ingredients tables just like the printed packaging labels — with full control over columns, rows, border styles, quick-guide icons, and footnotes.</p>
+              </div>
+              <span class="nf-builder-pill"><i class="fa-solid fa-table-cells"></i> Full Table Privileges</span>
             </div>
+
+            <!-- Label Meta & Packaging Info -->
+            <div class="nf-meta-box">
+              <div class="nf-subhead">Label Header &amp; Packaging Details</div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="nf-title">Label Title</label>
+                  <input type="text" id="nf-title" placeholder="Nutrition Facts" oninput="nfUpdateMeta('title', this.value)">
+                </div>
+                <div class="form-group">
+                  <label for="nf-subtitle">Swedish Subtitle</label>
+                  <input type="text" id="nf-subtitle" placeholder="NÄRINGSVÄRDE / AKTIVA INGREDIENSER" oninput="nfUpdateMeta('subtitle', this.value)">
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="nf-serving-size">Serving Size</label>
+                  <input type="text" id="nf-serving-size" placeholder="e.g. 30 g (1 scoop) or 2 capsules" oninput="nfUpdateMeta('servingSize', this.value)">
+                </div>
+                <div class="form-group">
+                  <label for="nf-ean">EAN-13 Barcode</label>
+                  <input type="text" id="nf-ean" placeholder="e.g. 9504000533007" oninput="nfUpdateMeta('ean', this.value)">
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="nf-allergens">Allergens</label>
+                  <input type="text" id="nf-allergens" placeholder="e.g. Contains MILK and SOY" oninput="nfUpdateMeta('allergens', this.value)">
+                </div>
+                <div class="form-group">
+                  <label for="nf-caffeine">Caffeine / Special Advisory</label>
+                  <input type="text" id="nf-caffeine" placeholder="e.g. Contains caffeine. Not recommended for children..." oninput="nfUpdateMeta('caffeineNote', this.value)">
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="nf-storage-en">Storage &amp; Best Before (EN)</label>
+                  <input type="text" id="nf-storage-en" placeholder="Store in a cool, dry place..." oninput="nfUpdateMeta('storageEn', this.value)">
+                </div>
+                <div class="form-group">
+                  <label for="nf-storage-sv">Storage &amp; Best Before (SV)</label>
+                  <input type="text" id="nf-storage-sv" placeholder="Förvaras torrt och svalt..." oninput="nfUpdateMeta('storageSv', this.value)">
+                </div>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label for="nf-manufacturer">Manufacturer / Origin Line</label>
+                <input type="text" id="nf-manufacturer" placeholder="Manufactured in Sweden by 13:E PROTEIN IMPORT · Speditionsvägen 45, 142 50 Skogås, Stockholm" oninput="nfUpdateMeta('manufacturer', this.value)">
+              </div>
+            </div>
+
+            <!-- Quick-Guide Icons Builder -->
+            <div class="nf-meta-box">
+              <div class="nf-subhead-row">
+                <span class="nf-subhead">Quick-Guide Usage Icons (Shown in "How to Use" Tab)</span>
+                <div class="nf-preset-bar">
+                  <button type="button" class="nf-preset-btn" onclick="nfApplyQuickGuidePreset('powder')"><i class="fa-solid fa-spoon"></i> Powder 3-Step</button>
+                  <button type="button" class="nf-preset-btn" onclick="nfApplyQuickGuidePreset('capsule')"><i class="fa-solid fa-capsules"></i> Capsule 2-Step</button>
+                  <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfAddQuickGuideStep()"><i class="fa-solid fa-plus"></i> Add Step</button>
+                </div>
+              </div>
+              <div id="nf-quickguide-list" class="nf-quickguide-list"></div>
+            </div>
+
+            <!-- Tables Creator Toolbar -->
+            <div class="nf-tables-toolbar">
+              <div class="nf-subhead">Label Tables</div>
+              <div class="nf-preset-bar">
+                <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfAddTablePreset('nutrition')">
+                  <i class="fa-solid fa-plus"></i> Nutrition Facts (Serving + 100 g)
+                </button>
+                <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfAddTablePreset('active')">
+                  <i class="fa-solid fa-plus"></i> Active Ingredients (Serving + % DRI)
+                </button>
+                <button type="button" class="nf-preset-btn" onclick="nfAddTablePreset('pwo')">
+                  <i class="fa-solid fa-plus"></i> Pre-Workout (1 Scoop + 2 Scoops + % DRI)
+                </button>
+                <button type="button" class="nf-preset-btn" onclick="nfAddTablePreset('blank')">
+                  <i class="fa-solid fa-table"></i> Blank Custom Table
+                </button>
+              </div>
+            </div>
+
+            <!-- Dynamic Editable Tables -->
+            <div id="nf-tables-container" class="nf-tables-container"></div>
+
+            <!-- Footnotes -->
+            <div class="form-group" style="margin-top:16px;">
+              <div class="nf-subhead-row" style="margin-bottom:6px;">
+                <label for="nf-footnotes" style="margin-bottom:0;">Footnotes &amp; EFSA Health Claims (one per line)</label>
+                <button type="button" class="nf-preset-btn" onclick="nfInsertStandardNrvNote()">
+                  <i class="fa-solid fa-asterisk"></i> Insert DRI/NRV Note
+                </button>
+              </div>
+              <textarea id="nf-footnotes" rows="3" placeholder="DRI/NRV = dagligt referensintag / nutrient reference value. — = ej fastställt / not established." oninput="nfUpdateFootnotes(this.value)"></textarea>
+            </div>
+
+            <!-- Live Nutrition Facts Label Preview -->
+            <div class="nf-preview-shell">
+              <div class="nf-preview-bar">
+                <span><i class="fa-solid fa-eye"></i> Live Storefront Label Preview</span>
+                <span class="nf-preview-hint">Updates instantaneously as you build tables</span>
+              </div>
+              <div id="nf-live-preview-box" class="nf-live-preview-box"></div>
+            </div>
+          </section>
+
+          <section class="form-section">
+            <h4>6. Ingredients &amp; How to Use</h4>
+            <p class="section-help">Bilingual text is supported — separate English and Swedish with a line containing only <code>Svenska</code>.</p>
             <div class="form-group">
               <label for="product-ingredients">Ingredients</label>
-              <textarea id="product-ingredients" placeholder="Ingredient list">${product ? escHTML(product.ingredients || '') : ''}</textarea>
+              <textarea id="product-ingredients" placeholder="Ingredient list (English, then optional Svenska section)">${product ? escHTML(product.ingredients || '') : ''}</textarea>
             </div>
             <div class="form-group">
               <label for="product-usage">How to use</label>
-              <textarea id="product-usage" placeholder="How to use this product">${product ? escHTML(product.usage_instructions || '') : ''}</textarea>
+              <textarea id="product-usage" placeholder="Recommended use and dosage instructions">${product ? escHTML(product.usage_instructions || '') : ''}</textarea>
             </div>
-          </details>
+          </section>
 
           <div class="form-actions">
             <button type="button" class="btn-admin btn-admin-secondary" onclick="hideProductForm()">Cancel</button>
@@ -1111,13 +1221,10 @@ async function showProductForm(id = null) {
     addFlavorRow('', '#10b981');
   }
 
-  if (product && product.specs && product.specs.length > 0) {
-    product.specs.forEach(s => addSpecRow(s.spec_name, s.spec_value));
-  }
+  initNutritionBuilder(product);
 
   reindexAllImageBadges();
   reindexFlavorRows();
-  reindexSpecRows();
   updateLiveBadgePreview();
   const productForm = document.getElementById('product-form');
   if (productForm) {
@@ -1188,7 +1295,7 @@ function refreshProductLivePreview() {
   const badgeLabel = badgeText || (showBadge ? 'NEW' : (featured ? 'Featured' : ''));
   if (badgeEl) {
     if (badgeLabel) {
-      const dotColor = badgeText ? badgeColor : (showBadge ? '#10b981' : '#ffffff');
+      const dotColor = badgeText ? badgeColor : (showBadge ? '#10b981' : 'var(--pv-accent)');
       badgeEl.hidden = false;
       badgeEl.innerHTML = `<span class="badge-dot" style="background:${dotColor}"></span>${escHTML(badgeLabel)}`;
       if (badgeText) {
@@ -1226,6 +1333,7 @@ function refreshProductLivePreview() {
   }
   const metaEl = document.getElementById('live-preview-meta');
   if (metaEl) metaEl.innerHTML = meta.join('');
+  renderAdminNutritionPreview();
   void hero;
   void desc;
 }
@@ -1241,52 +1349,777 @@ function hideProductForm() {
   if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-// ===== SPECIFICATIONS ROWS =====
-function addSpecRow(specName = '', specValue = '') {
-  const container = document.getElementById('specs-rows');
-  if (!container) return;
-  const row = document.createElement('div');
-  row.className = 'dynamic-row spec-edit-row';
-  row.innerHTML = `
-    <div class="row-move-controls">
-      <button type="button" class="btn-move-row move-up" onclick="moveSpecRow(this, -1)" title="Move Up"><i class="fa-solid fa-arrow-up"></i></button>
-      <button type="button" class="btn-move-row move-down" onclick="moveSpecRow(this, 1)" title="Move Down"><i class="fa-solid fa-arrow-down"></i></button>
-    </div>
-    <input type="text" placeholder="Spec name (e.g., Protein)" value="${escHTML(specName)}">
-    <input type="text" placeholder="Value (e.g., 21.91 g)" value="${escHTML(specValue)}">
-    <button type="button" class="btn-remove-row" onclick="removeSpecRow(this)" title="Remove spec"><i class="fa-solid fa-xmark"></i></button>
-  `;
-  container.appendChild(row);
-  reindexSpecRows();
+// ===== NUTRITION FACTS TABLE BUILDER (Full Admin Privileges) =====
+const DEFAULT_MANUFACTURER_LINE = 'Manufactured in Sweden by 13:E PROTEIN IMPORT · Speditionsvägen 45, 142 50 Skogås, Stockholm';
+const NF_QUICK_ICONS = [
+  { key: 'scoop', label: 'Scoop (Portion)', fa: 'fa-solid fa-spoon' },
+  { key: 'shaker', label: 'Shaker / Water', fa: 'fa-solid fa-bottle-water' },
+  { key: 'sunmoon', label: 'Anytime (Day/Night)', fa: 'fa-solid fa-circle-half-stroke' },
+  { key: 'workout', label: 'Workout / Dumbbell', fa: 'fa-solid fa-dumbbell' },
+  { key: 'capsule', label: 'Capsules / Softgels', fa: 'fa-solid fa-capsules' },
+  { key: 'tablet', label: 'Tablets', fa: 'fa-solid fa-tablets' },
+  { key: 'clock', label: 'Clock / Timing', fa: 'fa-regular fa-clock' }
+];
+
+let nfBuilderState = null;
+
+function createEmptyNfState() {
+  return {
+    title: 'Nutrition Facts',
+    subtitle: 'NÄRINGSVÄRDE',
+    tableStyle: 'grid',
+    servingSize: '',
+    servingsPerContainer: '',
+    netWeight: '',
+    ean: '',
+    manufacturer: DEFAULT_MANUFACTURER_LINE,
+    storageEn: '',
+    storageSv: '',
+    quickGuide: [],
+    tables: [],
+    footnotes: [],
+    caffeineNote: '',
+    allergens: ''
+  };
 }
 
-function removeSpecRow(btn) {
-  btn.closest('.spec-edit-row')?.remove();
-  reindexSpecRows();
-}
+function hydrateNfFromLegacySpecs(product) {
+  const base = createEmptyNfState();
+  const specs = Array.isArray(product && product.specs) ? product.specs : [];
+  if (!specs.length) return base;
 
-function moveSpecRow(btn, dir) {
-  const row = btn.closest('.spec-edit-row');
-  const container = document.getElementById('specs-rows');
-  if (!row || !container) return;
-  if (dir < 0 && row.previousElementSibling) {
-    container.insertBefore(row, row.previousElementSibling);
-  } else if (dir > 0 && row.nextElementSibling) {
-    container.insertBefore(row.nextElementSibling, row);
-  }
-  reindexSpecRows();
-}
-
-function reindexSpecRows() {
-  const container = document.getElementById('specs-rows');
-  if (!container) return;
-  const rows = container.querySelectorAll('.spec-edit-row');
-  rows.forEach((row, idx) => {
-    const up = row.querySelector('.move-up');
-    const down = row.querySelector('.move-down');
-    if (up) up.disabled = idx === 0;
-    if (down) down.disabled = idx === rows.length - 1;
+  const rows = specs.map(s => {
+    const rawName = String(s.spec_name || '').trim();
+    const isSub = /^[-–—]\s*/.test(rawName) || /^(of which|varav)\b/i.test(rawName);
+    const cleaned = rawName.replace(/^[-–—]\s*/, '').trim();
+    const slashIdx = cleaned.indexOf(' / ');
+    const name = slashIdx > 0 ? cleaned.slice(0, slashIdx).trim() : cleaned;
+    const nameSv = slashIdx > 0 ? cleaned.slice(slashIdx + 3).trim() : '';
+    const values = String(s.spec_value || '').split(/\s*·\s*/).map(v => v.trim()).filter(Boolean);
+    const lower = name.toLowerCase();
+    return {
+      name,
+      nameSv: nameSv && nameSv.toLowerCase() !== name.toLowerCase() ? nameSv : '',
+      note: '',
+      indent: isSub ? 1 : 0,
+      bold: !isSub && ['energy', 'fat', 'carbohydrate', 'protein', 'salt'].includes(lower),
+      isEnergy: lower === 'energy',
+      highlight: lower === 'protein',
+      values: values.length ? values : ['—']
+    };
   });
+
+  const maxCols = Math.max(...rows.map(r => r.values.length), 1);
+  const hasPercent = maxCols >= 2 && rows.some(r => /%/.test(r.values[r.values.length - 1] || ''));
+  const hasEnergy = rows.some(r => r.isEnergy);
+  let columns = ['Per Serving'];
+  if (maxCols === 2) {
+    columns = hasPercent ? ['Per Serving', '% DRI/NRV'] : ['Per Serving', 'Per 100 g'];
+  } else if (maxCols >= 3) {
+    columns = ['1 Scoop', '2 Scoops', '% DRI/NRV'];
+  }
+  rows.forEach(r => { while (r.values.length < columns.length) r.values.push('—'); });
+
+  base.servingsPerContainer = product.servings || '';
+  base.netWeight = product.weight || '';
+  base.subtitle = hasEnergy ? 'NÄRINGSVÄRDE' : 'AKTIVA INGREDIENSER';
+  base.tables.push({
+    kind: hasEnergy ? 'nutrition' : 'active',
+    style: 'grid',
+    firstColumnLabel: hasEnergy ? 'Nutrient / Näringsämne' : 'Active / Aktiv',
+    heading: hasEnergy ? 'Nutrition Facts' : 'Active Ingredients',
+    headingSv: hasEnergy ? 'Näringsvärde' : 'Aktiva ingredienser',
+    columns,
+    rows
+  });
+  return base;
+}
+
+function initNutritionBuilder(product) {
+  if (product && product.nutrition_facts && typeof product.nutrition_facts === 'object') {
+    const src = product.nutrition_facts;
+    nfBuilderState = {
+      ...createEmptyNfState(),
+      ...JSON.parse(JSON.stringify(src)),
+      quickGuide: Array.isArray(src.quickGuide) ? JSON.parse(JSON.stringify(src.quickGuide)) : [],
+      tables: Array.isArray(src.tables) ? JSON.parse(JSON.stringify(src.tables)) : [],
+      footnotes: Array.isArray(src.footnotes) ? [...src.footnotes] : []
+    };
+  } else if (product && Array.isArray(product.specs) && product.specs.length > 0) {
+    nfBuilderState = hydrateNfFromLegacySpecs(product);
+  } else {
+    nfBuilderState = createEmptyNfState();
+  }
+
+  // Populate top-level label metadata inputs
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+  setVal('nf-title', nfBuilderState.title);
+  setVal('nf-subtitle', nfBuilderState.subtitle);
+  setVal('nf-serving-size', nfBuilderState.servingSize);
+  setVal('nf-ean', nfBuilderState.ean);
+  setVal('nf-allergens', nfBuilderState.allergens);
+  setVal('nf-caffeine', nfBuilderState.caffeineNote);
+  setVal('nf-storage-en', nfBuilderState.storageEn);
+  setVal('nf-storage-sv', nfBuilderState.storageSv);
+  setVal('nf-manufacturer', nfBuilderState.manufacturer);
+  setVal('nf-footnotes', (nfBuilderState.footnotes || []).join('\n'));
+
+  renderQuickGuideBuilder();
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfUpdateMeta(key, value) {
+  if (!nfBuilderState) nfBuilderState = createEmptyNfState();
+  nfBuilderState[key] = value;
+  renderAdminNutritionPreview();
+}
+
+function nfUpdateFootnotes(raw) {
+  if (!nfBuilderState) nfBuilderState = createEmptyNfState();
+  nfBuilderState.footnotes = String(raw || '').split('\n').map(s => s.trim()).filter(Boolean);
+  renderAdminNutritionPreview();
+}
+
+function nfInsertStandardNrvNote() {
+  const ta = document.getElementById('nf-footnotes');
+  if (!ta) return;
+  const note = 'DRI/NRV = dagligt referensintag / nutrient reference value. — = ej fastställt / not established.';
+  const lines = ta.value.split('\n').map(s => s.trim()).filter(Boolean);
+  if (!lines.includes(note)) {
+    lines.unshift(note);
+    ta.value = lines.join('\n');
+    nfUpdateFootnotes(ta.value);
+  }
+}
+
+// --- Quick-Guide Steps Builder ---
+function nfApplyQuickGuidePreset(preset) {
+  if (!nfBuilderState) nfBuilderState = createEmptyNfState();
+  if (preset === 'powder') {
+    nfBuilderState.quickGuide = [
+      { icon: 'scoop', label: '1 PORTION 30 g', detail: '1 SKOPA' },
+      { icon: 'shaker', label: '3–4 dl WATER / MILK', detail: '3–4 dl VATTEN / MJÖLK' },
+      { icon: 'sunmoon', label: 'ANYTIME', detail: 'NÄR SOM HELST' }
+    ];
+  } else {
+    nfBuilderState.quickGuide = [
+      { icon: 'capsule', label: '2× CAPSULES', detail: '2× KAPSLAR' },
+      { icon: 'clock', label: 'DAILY', detail: 'DAGLIGEN' }
+    ];
+  }
+  renderQuickGuideBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfAddQuickGuideStep() {
+  if (!nfBuilderState) nfBuilderState = createEmptyNfState();
+  if (nfBuilderState.quickGuide.length >= 4) {
+    showAdminToast('Maximum 4 quick-guide steps per product', 'error');
+    return;
+  }
+  nfBuilderState.quickGuide.push({ icon: 'clock', label: '', detail: '' });
+  renderQuickGuideBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfRemoveQuickGuideStep(idx) {
+  nfBuilderState.quickGuide.splice(idx, 1);
+  renderQuickGuideBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfMoveQuickGuideStep(idx, dir) {
+  const target = idx + dir;
+  if (target < 0 || target >= nfBuilderState.quickGuide.length) return;
+  const arr = nfBuilderState.quickGuide;
+  [arr[idx], arr[target]] = [arr[target], arr[idx]];
+  renderQuickGuideBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfUpdateQuickGuideField(idx, field, val) {
+  if (!nfBuilderState.quickGuide[idx]) return;
+  nfBuilderState.quickGuide[idx][field] = val;
+  renderAdminNutritionPreview();
+}
+
+function renderQuickGuideBuilder() {
+  const container = document.getElementById('nf-quickguide-list');
+  if (!container || !nfBuilderState) return;
+  const steps = nfBuilderState.quickGuide || [];
+  if (!steps.length) {
+    container.innerHTML = `<div class="nf-empty-hint">No quick-guide icon steps yet. Click a preset above or "+ Add Step".</div>`;
+    return;
+  }
+  container.innerHTML = steps.map((step, i) => `
+    <div class="nf-guide-row">
+      <div class="row-move-controls">
+        <button type="button" class="btn-move-row" onclick="nfMoveQuickGuideStep(${i}, -1)" ${i === 0 ? 'disabled' : ''} title="Move Up"><i class="fa-solid fa-arrow-up"></i></button>
+        <button type="button" class="btn-move-row" onclick="nfMoveQuickGuideStep(${i}, 1)" ${i === steps.length - 1 ? 'disabled' : ''} title="Move Down"><i class="fa-solid fa-arrow-down"></i></button>
+      </div>
+      <select class="nf-guide-select" onchange="nfUpdateQuickGuideField(${i}, 'icon', this.value)" aria-label="Step icon">
+        ${NF_QUICK_ICONS.map(ic => `<option value="${ic.key}" ${step.icon === ic.key ? 'selected' : ''}>${escHTML(ic.label)}</option>`).join('')}
+      </select>
+      <input type="text" value="${escHTML(step.label || '')}" placeholder="Top label (e.g. 1 PORTION 30 g)" oninput="nfUpdateQuickGuideField(${i}, 'label', this.value)">
+      <input type="text" value="${escHTML(step.detail || '')}" placeholder="Bottom detail (e.g. 1 SKOPA)" oninput="nfUpdateQuickGuideField(${i}, 'detail', this.value)">
+      <button type="button" class="btn-remove-row" onclick="nfRemoveQuickGuideStep(${i})" title="Remove step"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+  `).join('');
+}
+
+// --- Multi-Table Manager ---
+function nfAddTablePreset(preset) {
+  if (!nfBuilderState) nfBuilderState = createEmptyNfState();
+  let tbl;
+  if (preset === 'nutrition') {
+    tbl = {
+      kind: 'nutrition',
+      style: 'grid',
+      firstColumnLabel: 'Nutrient / Näringsämne',
+      heading: 'Nutrition Facts',
+      headingSv: 'Näringsvärde',
+      columns: ['Per Serving (30 g)', 'Per 100 g'],
+      rows: [
+        { name: 'Energy', nameSv: 'Energi', note: '', indent: 0, bold: true, isEnergy: true, highlight: false, values: ['490 kJ / 117 kcal', '1,633 kJ / 390 kcal'] },
+        { name: 'Fat', nameSv: 'Fett', note: '', indent: 0, bold: true, isEnergy: false, highlight: false, values: ['1.5 g', '5.0 g'] },
+        { name: 'of which saturates', nameSv: 'varav mättat fett', note: '', indent: 1, bold: false, isEnergy: false, highlight: false, values: ['0.9 g', '3.0 g'] },
+        { name: 'Carbohydrate', nameSv: 'Kolhydrat', note: '', indent: 0, bold: true, isEnergy: false, highlight: false, values: ['3.0 g', '10.0 g'] },
+        { name: 'of which sugars', nameSv: 'varav sockerarter', note: '', indent: 1, bold: false, isEnergy: false, highlight: false, values: ['1.8 g', '6.0 g'] },
+        { name: 'Protein', nameSv: 'Protein', note: '', indent: 0, bold: true, isEnergy: false, highlight: true, values: ['22.0 g', '73.3 g'] },
+        { name: 'Salt', nameSv: 'Salt', note: '', indent: 0, bold: true, isEnergy: false, highlight: false, values: ['0.25 g', '0.83 g'] }
+      ]
+    };
+  } else if (preset === 'active') {
+    tbl = {
+      kind: 'active',
+      style: 'grid',
+      firstColumnLabel: 'Active / Aktiv',
+      heading: 'Active Ingredients',
+      headingSv: 'Aktiva ingredienser',
+      columns: ['Per Serving', '% DRI/NRV'],
+      rows: [
+        { name: 'Vitamin C', nameSv: 'Vitamin C', note: '', indent: 0, bold: false, isEnergy: false, highlight: false, values: ['500 mg', '625%'] }
+      ]
+    };
+    nfInsertStandardNrvNote();
+  } else if (preset === 'pwo') {
+    tbl = {
+      kind: 'active',
+      style: 'grid',
+      firstColumnLabel: 'Active / Aktiv',
+      heading: 'Active Ingredients',
+      headingSv: 'Aktiva ingredienser',
+      columns: ['1 Scoop (8 g)', '2 Scoops (16 g)', '% DRI/NRV'],
+      rows: [
+        { name: 'L-Citrulline Malate', nameSv: 'L-Citrullinmalat', note: '', indent: 0, bold: false, isEnergy: false, highlight: false, values: ['3,000 mg', '6,000 mg', '—'] },
+        { name: 'Beta-Alanine', nameSv: 'Beta-alanin', note: '', indent: 0, bold: false, isEnergy: false, highlight: false, values: ['1,600 mg', '3,200 mg', '—'] },
+        { name: 'Caffeine', nameSv: 'Koffein', note: '', indent: 0, bold: true, isEnergy: false, highlight: true, values: ['150 mg', '300 mg', '—'] }
+      ]
+    };
+    nfInsertStandardNrvNote();
+  } else {
+    tbl = {
+      kind: 'active',
+      style: 'grid',
+      firstColumnLabel: 'Ingredient / Ämne',
+      heading: 'Custom Table',
+      headingSv: '',
+      columns: ['Per Serving'],
+      rows: [
+        { name: '', nameSv: '', note: '', indent: 0, bold: false, isEnergy: false, highlight: false, values: [''] }
+      ]
+    };
+  }
+  nfBuilderState.tables.push(tbl);
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfDeleteTable(tIdx) {
+  if (!confirm(`Remove Table #${tIdx + 1}?`)) return;
+  nfBuilderState.tables.splice(tIdx, 1);
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfDuplicateTable(tIdx) {
+  const src = nfBuilderState.tables[tIdx];
+  if (!src) return;
+  const copy = JSON.parse(JSON.stringify(src));
+  copy.heading = `${copy.heading || 'Table'} (Copy)`;
+  nfBuilderState.tables.splice(tIdx + 1, 0, copy);
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfMoveTable(tIdx, dir) {
+  const target = tIdx + dir;
+  if (target < 0 || target >= nfBuilderState.tables.length) return;
+  const arr = nfBuilderState.tables;
+  [arr[tIdx], arr[target]] = [arr[target], arr[tIdx]];
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfUpdateTableProp(tIdx, prop, val) {
+  const tbl = nfBuilderState.tables[tIdx];
+  if (!tbl) return;
+  tbl[prop] = val;
+  if (prop === 'style' && tIdx === 0) nfBuilderState.tableStyle = val;
+  renderAdminNutritionPreview();
+}
+
+function nfAddColumn(tIdx) {
+  const tbl = nfBuilderState.tables[tIdx];
+  if (!tbl) return;
+  if (tbl.columns.length >= 6) {
+    showAdminToast('Maximum 6 value columns per table', 'error');
+    return;
+  }
+  tbl.columns.push(`Col ${tbl.columns.length + 1}`);
+  tbl.rows.forEach(r => {
+    if (!Array.isArray(r.values)) r.values = [];
+    r.values.push('');
+  });
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfUpdateColumn(tIdx, cIdx, val) {
+  const tbl = nfBuilderState.tables[tIdx];
+  if (!tbl || tbl.columns[cIdx] === undefined) return;
+  tbl.columns[cIdx] = val;
+  renderAdminNutritionPreview();
+}
+
+function nfMoveColumn(tIdx, cIdx, dir) {
+  const tbl = nfBuilderState.tables[tIdx];
+  const target = cIdx + dir;
+  if (!tbl || target < 0 || target >= tbl.columns.length) return;
+  [tbl.columns[cIdx], tbl.columns[target]] = [tbl.columns[target], tbl.columns[cIdx]];
+  tbl.rows.forEach(r => {
+    if (!Array.isArray(r.values)) r.values = [];
+    while (r.values.length < tbl.columns.length) r.values.push('');
+    [r.values[cIdx], r.values[target]] = [r.values[target], r.values[cIdx]];
+  });
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfRemoveColumn(tIdx, cIdx) {
+  const tbl = nfBuilderState.tables[tIdx];
+  if (!tbl) return;
+  if (tbl.columns.length <= 1) {
+    showAdminToast('A table must have at least 1 value column', 'error');
+    return;
+  }
+  tbl.columns.splice(cIdx, 1);
+  tbl.rows.forEach(r => {
+    if (Array.isArray(r.values)) r.values.splice(cIdx, 1);
+  });
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfAddRow(tIdx) {
+  const tbl = nfBuilderState.tables[tIdx];
+  if (!tbl) return;
+  tbl.rows.push({
+    name: '',
+    nameSv: '',
+    note: '',
+    indent: 0,
+    bold: false,
+    isEnergy: false,
+    highlight: false,
+    values: tbl.columns.map(() => '')
+  });
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfRemoveRow(tIdx, rIdx) {
+  const tbl = nfBuilderState.tables[tIdx];
+  if (!tbl) return;
+  tbl.rows.splice(rIdx, 1);
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfMoveRow(tIdx, rIdx, dir) {
+  const tbl = nfBuilderState.tables[tIdx];
+  const target = rIdx + dir;
+  if (!tbl || target < 0 || target >= tbl.rows.length) return;
+  [tbl.rows[rIdx], tbl.rows[target]] = [tbl.rows[target], tbl.rows[rIdx]];
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function nfUpdateRowField(tIdx, rIdx, field, val) {
+  const row = nfBuilderState.tables[tIdx]?.rows[rIdx];
+  if (!row) return;
+  row[field] = val;
+  renderAdminNutritionPreview();
+}
+
+function nfUpdateRowCell(tIdx, rIdx, cIdx, val) {
+  const row = nfBuilderState.tables[tIdx]?.rows[rIdx];
+  if (!row) return;
+  if (!Array.isArray(row.values)) row.values = [];
+  row.values[cIdx] = val;
+  renderAdminNutritionPreview();
+}
+
+function nfToggleRowFlag(tIdx, rIdx, flag) {
+  const row = nfBuilderState.tables[tIdx]?.rows[rIdx];
+  if (!row) return;
+  if (flag === 'indent') {
+    row.indent = row.indent ? 0 : 1;
+  } else {
+    row[flag] = !row[flag];
+  }
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+}
+
+function renderNutritionTablesBuilder() {
+  const container = document.getElementById('nf-tables-container');
+  if (!container || !nfBuilderState) return;
+  const tables = nfBuilderState.tables || [];
+
+  if (!tables.length) {
+    container.innerHTML = `
+      <div class="nf-empty-state">
+        <i class="fa-solid fa-table-list"></i>
+        <div><strong>No nutrition tables yet</strong></div>
+        <p>Click any template button above to create a Nutrition Facts table, Active Ingredients table, or a Blank Custom Table.</p>
+      </div>
+    `;
+    return;
+  }
+
+  container.innerHTML = tables.map((tbl, tIdx) => {
+    const cols = Array.isArray(tbl.columns) && tbl.columns.length ? tbl.columns : ['Per Serving'];
+    const rows = Array.isArray(tbl.rows) ? tbl.rows : [];
+    const styleVal = tbl.style === 'horizontal' ? 'horizontal' : 'grid';
+    const kindVal = tbl.kind === 'nutrition' ? 'nutrition' : 'active';
+
+    return `
+      <div class="nf-editor-table-card" data-table-index="${tIdx}">
+        <div class="nf-editor-table-head">
+          <div class="nf-editor-table-badge">Table #${tIdx + 1}</div>
+          <div class="nf-editor-table-actions">
+            <button type="button" class="btn-move-row" onclick="nfMoveTable(${tIdx}, -1)" ${tIdx === 0 ? 'disabled' : ''} title="Move Table Up"><i class="fa-solid fa-arrow-up"></i></button>
+            <button type="button" class="btn-move-row" onclick="nfMoveTable(${tIdx}, 1)" ${tIdx === tables.length - 1 ? 'disabled' : ''} title="Move Table Down"><i class="fa-solid fa-arrow-down"></i></button>
+            <button type="button" class="btn-move-row" onclick="nfDuplicateTable(${tIdx})" title="Duplicate Table"><i class="fa-regular fa-copy"></i></button>
+            <button type="button" class="nf-btn-danger-sm" onclick="nfDeleteTable(${tIdx})" title="Delete Table"><i class="fa-solid fa-trash-can"></i></button>
+          </div>
+        </div>
+
+        <div class="nf-table-settings-grid">
+          <div class="nf-field">
+            <label>Heading (EN)</label>
+            <input type="text" value="${escHTML(tbl.heading || '')}" placeholder="Nutrition Facts / Active Ingredients" oninput="nfUpdateTableProp(${tIdx}, 'heading', this.value)">
+          </div>
+          <div class="nf-field">
+            <label>Heading (SV)</label>
+            <input type="text" value="${escHTML(tbl.headingSv || '')}" placeholder="Näringsvärde / Aktiva ingredienser" oninput="nfUpdateTableProp(${tIdx}, 'headingSv', this.value)">
+          </div>
+          <div class="nf-field">
+            <label>First Column Header</label>
+            <input type="text" value="${escHTML(tbl.firstColumnLabel || '')}" placeholder="Nutrient / Näringsämne" oninput="nfUpdateTableProp(${tIdx}, 'firstColumnLabel', this.value)">
+          </div>
+          <div class="nf-field">
+            <label>Table Border Style</label>
+            <select onchange="nfUpdateTableProp(${tIdx}, 'style', this.value)">
+              <option value="grid" ${styleVal === 'grid' ? 'selected' : ''}>Grid (Full Borders)</option>
+              <option value="horizontal" ${styleVal === 'horizontal' ? 'selected' : ''}>Horizontal Rules (Whey Style)</option>
+            </select>
+          </div>
+          <div class="nf-field">
+            <label>Table Type</label>
+            <select onchange="nfUpdateTableProp(${tIdx}, 'kind', this.value)">
+              <option value="nutrition" ${kindVal === 'nutrition' ? 'selected' : ''}>Nutrition Facts</option>
+              <option value="active" ${kindVal === 'active' ? 'selected' : ''}>Active Ingredients</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Dynamic Value Columns -->
+        <div class="nf-columns-editor">
+          <div class="nf-subhead-row">
+            <span class="nf-mini-label">Value Columns (${cols.length}/6)</span>
+            <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfAddColumn(${tIdx})">
+              <i class="fa-solid fa-plus"></i> Add Column
+            </button>
+          </div>
+          <div class="nf-columns-chips">
+            ${cols.map((col, cIdx) => `
+              <div class="nf-col-chip">
+                <input type="text" value="${escHTML(col)}" placeholder="Column ${cIdx + 1}" oninput="nfUpdateColumn(${tIdx}, ${cIdx}, this.value)">
+                <button type="button" class="nf-chip-btn" onclick="nfMoveColumn(${tIdx}, ${cIdx}, -1)" ${cIdx === 0 ? 'disabled' : ''} title="Move Left"><i class="fa-solid fa-chevron-left"></i></button>
+                <button type="button" class="nf-chip-btn" onclick="nfMoveColumn(${tIdx}, ${cIdx}, 1)" ${cIdx === cols.length - 1 ? 'disabled' : ''} title="Move Right"><i class="fa-solid fa-chevron-right"></i></button>
+                <button type="button" class="nf-chip-btn nf-chip-btn--del" onclick="nfRemoveColumn(${tIdx}, ${cIdx})" ${cols.length <= 1 ? 'disabled' : ''} title="Remove Column"><i class="fa-solid fa-xmark"></i></button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <!-- Rows Matrix -->
+        <div class="nf-rows-editor">
+          <div class="nf-mini-label" style="margin-bottom:8px;">Rows (${rows.length})</div>
+          <div class="nf-rows-list">
+            ${rows.map((row, rIdx) => `
+              <div class="nf-editor-row ${row.indent ? 'is-indent' : ''} ${row.highlight ? 'is-highlight' : ''}">
+                <div class="nf-row-top">
+                  <div class="row-move-controls">
+                    <button type="button" class="btn-move-row" onclick="nfMoveRow(${tIdx}, ${rIdx}, -1)" ${rIdx === 0 ? 'disabled' : ''} title="Move Up"><i class="fa-solid fa-arrow-up"></i></button>
+                    <button type="button" class="btn-move-row" onclick="nfMoveRow(${tIdx}, ${rIdx}, 1)" ${rIdx === rows.length - 1 ? 'disabled' : ''} title="Move Down"><i class="fa-solid fa-arrow-down"></i></button>
+                  </div>
+                  <input type="text" class="nf-input-name" value="${escHTML(row.name || '')}" placeholder="Nutrient / Active (EN)" oninput="nfUpdateRowField(${tIdx}, ${rIdx}, 'name', this.value)">
+                  <input type="text" class="nf-input-sv" value="${escHTML(row.nameSv || '')}" placeholder="Swedish (SV)" oninput="nfUpdateRowField(${tIdx}, ${rIdx}, 'nameSv', this.value)">
+                  <input type="text" class="nf-input-note" value="${escHTML(row.note || '')}" placeholder="Badge (e.g. 200 mesh)" oninput="nfUpdateRowField(${tIdx}, ${rIdx}, 'note', this.value)">
+                  <div class="nf-row-flags">
+                    <button type="button" class="nf-flag-btn ${row.bold ? 'active' : ''}" onclick="nfToggleRowFlag(${tIdx}, ${rIdx}, 'bold')" title="Bold Row">B</button>
+                    <button type="button" class="nf-flag-btn ${row.indent ? 'active' : ''}" onclick="nfToggleRowFlag(${tIdx}, ${rIdx}, 'indent')" title="Sub-row Indent (of which...)">↳</button>
+                    <button type="button" class="nf-flag-btn ${row.highlight ? 'active' : ''}" onclick="nfToggleRowFlag(${tIdx}, ${rIdx}, 'highlight')" title="Highlight Row (e.g. Protein)"><i class="fa-solid fa-star"></i></button>
+                    <button type="button" class="nf-flag-btn ${row.isEnergy ? 'active' : ''}" onclick="nfToggleRowFlag(${tIdx}, ${rIdx}, 'isEnergy')" title="Energy Row (kJ / kcal split)"><i class="fa-solid fa-bolt"></i></button>
+                  </div>
+                  <button type="button" class="btn-remove-row" onclick="nfRemoveRow(${tIdx}, ${rIdx})" title="Remove Row"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div class="nf-row-values" style="grid-template-columns: repeat(${cols.length}, minmax(0, 1fr));">
+                  ${cols.map((colName, cIdx) => `
+                    <label class="nf-val-cell">
+                      <span>${escHTML(colName || `Col ${cIdx + 1}`)}</span>
+                      <input type="text" value="${escHTML((row.values && row.values[cIdx]) || '')}" placeholder="e.g. 22 g or —" oninput="nfUpdateRowCell(${tIdx}, ${rIdx}, ${cIdx}, this.value)">
+                    </label>
+                  `).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+          <button type="button" class="btn-add-row" onclick="nfAddRow(${tIdx})">
+            <i class="fa-solid fa-plus" style="margin-right:4px;"></i> Add Row
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function collectNutritionFactsPayload() {
+  if (!nfBuilderState) return null;
+  const weightInput = document.getElementById('product-weight')?.value.trim() || '';
+  const servingsInput = document.getElementById('product-servings')?.value.trim() || '';
+
+  const cleanTables = (nfBuilderState.tables || []).map(tbl => {
+    const cols = (Array.isArray(tbl.columns) ? tbl.columns : [])
+      .map(c => String(c || '').trim())
+      .filter(Boolean);
+    const safeCols = cols.length ? cols.slice(0, 6) : ['Per Serving'];
+    const cleanRows = (Array.isArray(tbl.rows) ? tbl.rows : [])
+      .map(r => {
+        const name = String(r.name || '').trim();
+        if (!name) return null;
+        return {
+          name,
+          nameSv: String(r.nameSv || '').trim(),
+          note: String(r.note || '').trim(),
+          indent: r.indent ? 1 : 0,
+          bold: Boolean(r.bold),
+          isEnergy: Boolean(r.isEnergy),
+          highlight: Boolean(r.highlight),
+          values: safeCols.map((_, idx) => String((r.values && r.values[idx]) || '').trim() || '—')
+        };
+      })
+      .filter(Boolean);
+    if (!cleanRows.length) return null;
+    const kind = tbl.kind === 'nutrition' ? 'nutrition' : 'active';
+    return {
+      kind,
+      style: tbl.style === 'horizontal' ? 'horizontal' : 'grid',
+      firstColumnLabel: String(tbl.firstColumnLabel || '').trim() || (kind === 'nutrition' ? 'Nutrient / Näringsämne' : 'Active / Aktiv'),
+      heading: String(tbl.heading || '').trim() || (kind === 'nutrition' ? 'Nutrition Facts' : 'Active Ingredients'),
+      headingSv: String(tbl.headingSv || '').trim(),
+      columns: safeCols,
+      rows: cleanRows
+    };
+  }).filter(Boolean);
+
+  if (!cleanTables.length) return null;
+
+  const cleanGuide = (nfBuilderState.quickGuide || [])
+    .map(g => ({
+      icon: g.icon || 'clock',
+      label: String(g.label || '').trim(),
+      detail: String(g.detail || '').trim()
+    }))
+    .filter(g => g.label || g.detail)
+    .slice(0, 4);
+
+  return {
+    title: String(nfBuilderState.title || '').trim() || 'Nutrition Facts',
+    subtitle: String(nfBuilderState.subtitle || '').trim() || 'NÄRINGSVÄRDE',
+    tableStyle: cleanTables[0].style || 'grid',
+    servingSize: String(nfBuilderState.servingSize || '').trim(),
+    servingsPerContainer: servingsInput || String(nfBuilderState.servingsPerContainer || '').trim(),
+    netWeight: weightInput || String(nfBuilderState.netWeight || '').trim(),
+    ean: String(nfBuilderState.ean || '').trim(),
+    manufacturer: String(nfBuilderState.manufacturer || '').trim(),
+    storageEn: String(nfBuilderState.storageEn || '').trim(),
+    storageSv: String(nfBuilderState.storageSv || '').trim(),
+    quickGuide: cleanGuide,
+    tables: cleanTables,
+    footnotes: (nfBuilderState.footnotes || []).map(f => String(f || '').trim()).filter(Boolean),
+    caffeineNote: String(nfBuilderState.caffeineNote || '').trim(),
+    allergens: String(nfBuilderState.allergens || '').trim()
+  };
+}
+
+function adminFormatEnergyCell(val) {
+  const s = String(val || '').trim();
+  const match = s.match(/^([\d.,\s]+kJ)\s*\/\s*([\d.,\s]+kcal)$/i);
+  if (match) {
+    return `<span class="nf-energy-kcal">${escHTML(match[2].trim())}</span><span class="nf-energy-kj">${escHTML(match[1].trim())}</span>`;
+  }
+  return escHTML(s);
+}
+
+function renderAdminNutritionPreview() {
+  const box = document.getElementById('nf-live-preview-box');
+  if (!box) return;
+  const nf = collectNutritionFactsPayload();
+  if (!nf) {
+    box.innerHTML = `<div class="nf-empty-hint" style="padding:18px; text-align:center;">Add a table with at least one named row above to preview the live storefront Nutrition Facts label.</div>`;
+    return;
+  }
+
+  const iconMap = Object.fromEntries(NF_QUICK_ICONS.map(i => [i.key, i.fa]));
+  const guideHtml = nf.quickGuide && nf.quickGuide.length ? `
+    <div class="usage-quick-guide" style="margin-bottom:14px;">
+      ${nf.quickGuide.map(step => `
+        <div class="usage-guide-card">
+          <div class="usage-guide-icon"><i class="${iconMap[step.icon] || 'fa-regular fa-clock'}"></i></div>
+          ${step.label ? `<div class="usage-guide-label">${escHTML(step.label)}</div>` : ''}
+          ${step.detail ? `<div class="usage-guide-detail">${escHTML(step.detail)}</div>` : ''}
+        </div>
+      `).join('')}
+    </div>
+  ` : '';
+
+  const tablesHtml = nf.tables.map((table, idx) => {
+    const cols = table.columns;
+    const nrvIdx = cols.findIndex(c => /NRV|DRI|%/i.test(c));
+    const styleCls = table.style === 'horizontal' ? 'nf-table--horizontal' : 'nf-table--grid';
+    const showBanner = nf.tables.length > 1 || (idx === 0 && table.heading.toLowerCase() !== nf.title.toLowerCase());
+    return `
+      <div class="nf-table-block">
+        ${showBanner ? `
+          <div class="nf-section-banner">
+            <span class="nf-section-title">${escHTML(table.heading)}</span>
+            ${table.headingSv ? `<span class="nf-section-title-sv">${escHTML(table.headingSv)}</span>` : ''}
+          </div>
+        ` : ''}
+        <div class="nf-table-wrap">
+          <table class="nf-table ${styleCls}">
+            <thead>
+              <tr>
+                <th>${escHTML(table.firstColumnLabel)}</th>
+                ${cols.map(c => `<th>${escHTML(c)}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>
+              ${table.rows.map(row => {
+                const cls = [
+                  row.isEnergy ? 'nf-row--energy' : '',
+                  row.bold ? 'nf-row--bold' : '',
+                  row.highlight ? 'nf-row--highlight' : '',
+                  row.indent ? 'nf-row--indent' : ''
+                ].filter(Boolean).join(' ');
+                return `
+                  <tr class="${cls}">
+                    <td>
+                      <div class="nf-name-wrap">
+                        <span class="nf-name-main">
+                          <span class="nf-name-en">${escHTML(row.name)}</span>
+                          ${row.note ? `<span class="nf-note-badge">${escHTML(row.note)}</span>` : ''}
+                        </span>
+                        ${row.nameSv ? `<span class="nf-name-sv">${escHTML(row.nameSv)}</span>` : ''}
+                      </div>
+                    </td>
+                    ${cols.map((_, cIdx) => {
+                      const val = row.values[cIdx] || '—';
+                      const isNrv = cIdx === nrvIdx;
+                      const isEmpty = val === '—' || val === '-';
+                      if (row.isEnergy && !isNrv) return `<td class="nf-col-val">${adminFormatEnergyCell(val)}</td>`;
+                      if (isNrv) return `<td class="nf-col-nrv ${isEmpty ? 'nf-col-nrv--empty' : ''}">${escHTML(val)}</td>`;
+                      return `<td class="nf-col-val">${escHTML(val)}</td>`;
+                    }).join('')}
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const srvText = nf.servingsPerContainer
+    ? (/capsule|tablet|softgel|serving/i.test(nf.servingsPerContainer) ? nf.servingsPerContainer : `${nf.servingsPerContainer} Servings`)
+    : '';
+  const hasFooter = Boolean(nf.footnotes.length || nf.caffeineNote || nf.allergens);
+  const hasOrigin = Boolean(nf.manufacturer || nf.ean);
+
+  box.innerHTML = `
+    ${guideHtml}
+    <div class="nf-label">
+      <div class="nf-header">
+        <h3 class="nf-title">${escHTML(nf.title)}</h3>
+        <span class="nf-subtitle">${escHTML(nf.subtitle)}</span>
+      </div>
+      ${(srvText || nf.netWeight || nf.servingSize) ? `
+        <div class="nf-meta">
+          ${(srvText || nf.netWeight) ? `
+            <div class="nf-meta-row">
+              <span>${srvText ? `${escHTML(srvText)} per container` : 'Package size'}</span>
+              ${nf.netWeight ? `<span class="nf-meta-weight">${/capsule|tablet|softgel/i.test(nf.netWeight) ? escHTML(nf.netWeight) : `Net Wt. ${escHTML(nf.netWeight)}`}</span>` : ''}
+            </div>
+          ` : ''}
+          ${nf.servingSize ? `
+            <div class="nf-meta-row nf-meta-row--serving">
+              <span>Serving size</span>
+              <span>${escHTML(nf.servingSize)}</span>
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
+      <div class="nf-bar-thick"></div>
+      ${tablesHtml}
+      ${hasFooter ? `
+        <div class="nf-bar-medium"></div>
+        <div class="nf-footer">
+          ${nf.footnotes.length ? `<div class="nf-footnotes">${nf.footnotes.map(n => `<p class="nf-footnote">${escHTML(n)}</p>`).join('')}</div>` : ''}
+          ${nf.caffeineNote ? `<div class="nf-caffeine-box"><i class="fa-solid fa-bolt"></i><span>${escHTML(nf.caffeineNote)}</span></div>` : ''}
+          ${nf.allergens ? `<div class="nf-allergen-box"><span class="nf-allergen-tag">Allergens:</span><span>${escHTML(nf.allergens)}</span></div>` : ''}
+        </div>
+      ` : ''}
+      ${hasOrigin ? `
+        <div class="nf-origin-bar">
+          <div class="nf-quality-badges">
+            <span class="nf-quality-pill"><i class="fa-solid fa-shield-halved"></i> Made in Sweden</span>
+            <span class="nf-quality-pill"><i class="fa-solid fa-check-double"></i> GMP &amp; HACCP</span>
+            <span class="nf-quality-pill"><i class="fa-solid fa-award"></i> Halal Suitable</span>
+          </div>
+          <div class="nf-origin-meta">
+            ${nf.manufacturer ? `<span>${escHTML(nf.manufacturer)}</span>` : '<span></span>'}
+            ${nf.ean ? `<span class="nf-ean-code">EAN ${escHTML(nf.ean)}</span>` : ''}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
 }
 
 // ===== PRO FLAVOR COLOR SUITE =====
@@ -1622,15 +2455,20 @@ async function saveProduct(e) {
   formData.append('ingredients', document.getElementById('product-ingredients').value.trim());
   formData.append('usage_instructions', document.getElementById('product-usage').value.trim());
 
-  // Collect specs in exact visual order
-  const specs = [];
-  document.querySelectorAll('#specs-rows .spec-edit-row').forEach(row => {
-    const inputs = row.querySelectorAll('input[type="text"]');
-    if (inputs[0]?.value.trim() && inputs[1]?.value.trim()) {
-      specs.push({ name: inputs[0].value.trim(), value: inputs[1].value.trim() });
-    }
-  });
-  formData.append('specs', JSON.stringify(specs));
+  // Serialize full Nutrition Facts label tables (plus derived flat specs)
+  const nfPayload = collectNutritionFactsPayload();
+  formData.append('nutrition_facts', nfPayload ? JSON.stringify(nfPayload) : '');
+  const flatSpecs = [];
+  if (nfPayload && Array.isArray(nfPayload.tables)) {
+    nfPayload.tables.forEach(t => {
+      (t.rows || []).forEach(r => {
+        const label = r.nameSv ? `${r.name} / ${r.nameSv}` : r.name;
+        const fullLabel = r.note ? `${label} (${r.note})` : (r.indent ? `– ${label}` : label);
+        flatSpecs.push({ name: fullLabel, value: (r.values || []).join(' · ') });
+      });
+    });
+  }
+  formData.append('specs', JSON.stringify(flatSpecs));
 
   // Collect flavors in exact visual order
   const flavors = [];

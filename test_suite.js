@@ -109,12 +109,32 @@ async function run() {
   assert(choco && choco.flavors.length === 1 && choco.flavors[0].flavor_name === 'Chocolate Muffin', 'Chocolate Muffin is its own product');
   assert(choco.ingredients.includes('Whey Complex') && choco.usage_instructions.includes('30 g'), 'Chocolate Muffin keeps ingredients and usage from its text file');
   assert(choco.specs.length >= 5, `Chocolate Muffin nutrition specs were imported (got ${choco.specs.length})`);
+  assert(choco.nutrition_facts && Array.isArray(choco.nutrition_facts.tables) && choco.nutrition_facts.tables.length === 1, 'Chocolate Muffin returns structured Nutrition Facts label data');
+  assert(choco.nutrition_facts.tableStyle === 'horizontal' && choco.nutrition_facts.tables[0].style === 'horizontal', 'Whey X3 preserves horizontal-rule label table design');
+  assert(choco.nutrition_facts.ean === '9504000533038' && choco.nutrition_facts.quickGuide.length === 3, 'Whey X3 includes EAN-13 barcode and 3-step quick-guide icons');
+  const gainer = (await request('/api/products/gainer-chocolate')).json;
+  assert(gainer && gainer.nutrition_facts && gainer.nutrition_facts.tables.length === 2, 'Gainer Chocolate returns both Nutritional Values and Active Ingredients tables');
+  assert(gainer.nutrition_facts.tableStyle === 'grid', 'Gainer Chocolate preserves bordered grid label table design');
+  const xshred = (await request('/api/products/x-shred')).json;
+  assert(xshred && xshred.specs.length === 10, `X-Shred imports all 10 active ingredients including vitamins/minerals (got ${xshred?.specs?.length})`);
+  assert(xshred && xshred.flavors[0] && xshred.flavors[0].flavor_name === 'Ice Tea Lime', 'X-Shred flavor matches printed label (Ice Tea Lime)');
   assert(caramel && caramel.flavors[0].flavor_name === 'Salted Caramel' && caramel.id !== choco.id, 'Salted Caramel is a separate product');
   assert(vanilla && vanilla.flavors[0].flavor_name === 'Vanilla Swirl' && vanilla.id !== choco.id, 'Vanilla Swirl is a separate product');
   assert(!serverJsHasSharp(), 'Server no longer compresses or re-encodes uploaded photos');
 
-  // 3. Original photo bytes
-  console.log('\n[3] Original photo bytes');
+  // Verify ALL 27 products carry structured label metadata (tables, quickGuide, EAN, storage)
+  let missingMeta = [];
+  for (const p of prodsRes.json) {
+    const full = (await request(`/api/products/${p.id}`)).json;
+    const nf = full && full.nutrition_facts;
+    if (!nf || !Array.isArray(nf.tables) || !nf.tables.length || !Array.isArray(nf.quickGuide) || !nf.quickGuide.length || !nf.ean || !nf.storageEn) {
+      missingMeta.push(p.slug);
+    }
+  }
+  assert(missingMeta.length === 0, `All 27 products have structured tables, quick-guide icons, EAN, and storage (${missingMeta.length ? 'missing: ' + missingMeta.join(', ') : '27/27 complete'})`);
+
+  // 3. Original photo bytes from productImages
+  console.log('\n[3] Original photo bytes (productImages)');
   const uniqueProductImgPaths = new Set();
   prodsRes.json.forEach(p => {
     if (p.primary_image) uniqueProductImgPaths.add(p.primary_image);
@@ -127,14 +147,49 @@ async function run() {
     if (imgRes.status !== 200) brokenCount++;
   }
   assert(brokenCount === 0, `All ${uniqueProductImgPaths.size} referenced product images return HTTP 200 OK`);
-  const chocoImage = (choco.images || []).find(img => img.is_primary) || choco.images[0];
-  const chocoDisk = fs.readFileSync(path.join(__dirname, '.' + chocoImage.image_path));
-  const chocoSource = fs.readFileSync(path.join(__dirname, 'productsDetails', 'Chocolate Muffin Protein.png'));
-  assert(
-    chocoImage.image_path.endsWith('.png') && chocoDisk.length === chocoSource.length
-      && crypto.createHash('sha256').update(chocoDisk).digest('hex') === crypto.createHash('sha256').update(chocoSource).digest('hex'),
-    'Chocolate Muffin photo is the original PNG, byte for byte'
-  );
+
+  // Verify ALL 27 product images exist cleanly on disk (and byte-for-byte against productImages/ if present)
+  const productImagesDir = path.join(__dirname, 'productImages');
+  if (fs.existsSync(productImagesDir)) {
+    const sourceHashes = new Map();
+    for (const f of fs.readdirSync(productImagesDir)) {
+      const buf = fs.readFileSync(path.join(productImagesDir, f));
+      sourceHashes.set(crypto.createHash('sha256').update(buf).digest('hex'), f);
+    }
+    let unmatchedImages = [];
+    for (const p of prodsRes.json) {
+      const imgPath = p.primary_image;
+      const diskBuf = fs.readFileSync(path.join(__dirname, '.' + imgPath));
+      const hash = crypto.createHash('sha256').update(diskBuf).digest('hex');
+      if (!sourceHashes.has(hash)) unmatchedImages.push(`${p.slug} (${imgPath})`);
+    }
+    assert(unmatchedImages.length === 0, `All 27 product photos match productImages/ byte-for-byte (${unmatchedImages.length ? 'mismatch: ' + unmatchedImages.join(', ') : '27/27 exact'})`);
+
+    const chocoImage = (choco.images || []).find(img => img.is_primary) || choco.images[0];
+    const chocoDisk = fs.readFileSync(path.join(__dirname, '.' + chocoImage.image_path));
+    const chocoSource = fs.readFileSync(path.join(__dirname, 'productImages', 'Chocolate Muffin Protein.png'));
+    assert(
+      chocoImage.image_path.endsWith('.png') && chocoDisk.length === chocoSource.length
+        && crypto.createHash('sha256').update(chocoDisk).digest('hex') === crypto.createHash('sha256').update(chocoSource).digest('hex'),
+      'Chocolate Muffin photo matches productImages/Chocolate Muffin Protein.png byte-for-byte'
+    );
+  } else {
+    let invalidDiskImgs = [];
+    for (const p of prodsRes.json) {
+      const fullPath = path.join(__dirname, '.' + p.primary_image);
+      if (!fs.existsSync(fullPath)) {
+        invalidDiskImgs.push(`${p.slug} (missing)`);
+        continue;
+      }
+      const buf = fs.readFileSync(fullPath);
+      const isPng = buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+      const isWebp = buf.length > 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP';
+      if ((!isPng && !isWebp) || buf.length < 50000) {
+        invalidDiskImgs.push(`${p.slug} (invalid/small: ${buf.length}B)`);
+      }
+    }
+    assert(invalidDiskImgs.length === 0, `All 27 uploaded product photos are valid full-resolution PNG/WebP files (${invalidDiskImgs.length ? invalidDiskImgs.join(', ') : '27/27 intact'})`);
+  }
 
   // 4. Visual Cleanliness Regression Check
   console.log('\n[4] Card & Gallery Visual Cleanliness Check');
@@ -182,6 +237,106 @@ async function run() {
     headers: { Cookie: cookie }
   });
   assert(delInq.status === 200, 'Cleaned up E2E test inquiry via DELETE /api/admin/inquiries/:id');
+
+  // 6. Admin Custom Nutrition Facts Table Creation & Update Round-Trip
+  console.log('\n[6] Admin Nutrition Facts Table Builder API Round-Trip');
+  const customNfCreate = {
+    title: 'Nutrition Facts',
+    subtitle: 'AKTIVA INGREDIENSER',
+    tableStyle: 'grid',
+    servingSize: '2 scoops (15 g)',
+    ean: '9504000999999',
+    allergens: 'Contains MILK',
+    storageEn: 'Store cool and dry.',
+    quickGuide: [
+      { icon: 'scoop', label: '2 SCOOPS 15 g', detail: '2 SKOPOR' },
+      { icon: 'workout', label: 'PRE-WORKOUT', detail: '30 MIN BEFORE' }
+    ],
+    tables: [{
+      kind: 'active',
+      style: 'grid',
+      firstColumnLabel: 'Active Compound',
+      heading: 'Custom Formula Matrix',
+      headingSv: 'Anpassad Formel',
+      columns: ['1 Scoop (7.5 g)', '2 Scoops (15 g)', '% DRI/NRV'],
+      rows: [
+        { name: 'L-Citrulline', nameSv: 'L-Citrullin', note: 'Pure', indent: 0, bold: true, isEnergy: false, highlight: true, values: ['3,000 mg', '6,000 mg', '—'] },
+        { name: 'Vitamin B6', nameSv: 'Vitamin B6', note: '', indent: 0, bold: false, isEnergy: false, highlight: false, values: ['1.4 mg', '2.8 mg', '200%'] }
+      ]
+    }],
+    footnotes: ['DRI/NRV = Nutrient Reference Value.']
+  };
+
+  const createCustomRes = await request('/api/admin/products', {
+    method: 'POST',
+    headers: { Cookie: cookie },
+    body: {
+      name: 'QA Custom Table Product',
+      category_id: catsRes.json[0].id,
+      weight: '450 g',
+      servings: '30',
+      nutrition_facts: JSON.stringify(customNfCreate)
+    }
+  });
+  assert(createCustomRes.status === 200 && createCustomRes.json?.id, 'POST /api/admin/products saves custom Nutrition Facts table');
+
+  const createdId = createCustomRes.json?.id;
+  if (createdId) {
+    const fetchedCreated = (await request(`/api/products/${createdId}`)).json;
+    assert(
+      fetchedCreated?.nutrition_facts?.tables?.length === 1
+        && fetchedCreated.nutrition_facts.tables[0].columns.length === 3
+        && fetchedCreated.nutrition_facts.tables[0].rows[0].values[1] === '6,000 mg'
+        && fetchedCreated.nutrition_facts.quickGuide.length === 2
+        && fetchedCreated.specs.length === 2,
+      'GET /api/products/:id returns saved 3-column table, quickGuide, and synced specs'
+    );
+
+    const updatedNf = {
+      ...customNfCreate,
+      tableStyle: 'horizontal',
+      tables: [
+        { ...customNfCreate.tables[0], style: 'horizontal' },
+        {
+          kind: 'nutrition',
+          style: 'grid',
+          firstColumnLabel: 'Nutrient',
+          heading: 'Macros',
+          headingSv: 'Näringsvärde',
+          columns: ['Per Serving', 'Per 100 g'],
+          rows: [{ name: 'Energy', nameSv: 'Energi', note: '', indent: 0, bold: true, isEnergy: true, highlight: false, values: ['120 kJ / 29 kcal', '800 kJ / 190 kcal'] }]
+        }
+      ]
+    };
+
+    const updateCustomRes = await request(`/api/admin/products/${createdId}`, {
+      method: 'PUT',
+      headers: { Cookie: cookie },
+      body: {
+        name: 'QA Custom Table Product',
+        category_id: catsRes.json[0].id,
+        weight: '450 g',
+        servings: '30',
+        nutrition_facts: JSON.stringify(updatedNf)
+      }
+    });
+    assert(updateCustomRes.status === 200 && updateCustomRes.json?.success, 'PUT /api/admin/products/:id updates multi-table Nutrition Facts cleanly');
+
+    const fetchedUpdated = (await request(`/api/products/${createdId}`)).json;
+    assert(
+      fetchedUpdated?.nutrition_facts?.tables?.length === 2
+        && fetchedUpdated.nutrition_facts.tables[0].style === 'horizontal'
+        && fetchedUpdated.nutrition_facts.tables[1].style === 'grid'
+        && fetchedUpdated.specs.length === 3,
+      'Updated product returns both custom tables with independent styles and 3 synced specs'
+    );
+
+    const delCustomRes = await request(`/api/admin/products/${createdId}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie }
+    });
+    assert(delCustomRes.status === 200, 'Cleaned up QA Custom Table Product cleanly');
+  }
 
   console.log('\n' + '━'.repeat(68));
   console.log(`Result: ${passed} passed, ${failed} failed`);

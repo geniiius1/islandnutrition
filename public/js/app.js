@@ -308,7 +308,7 @@ function initNavSearch() {
   }
 
   function renderProductRow(p) {
-    const img = p.primary_image ? `${escHTML(p.primary_image)}?v=4.3` : '/assets/images/island-logo-white.png';
+    const img = p.primary_image ? `${escHTML(p.primary_image)}?v=11.0` : '/assets/images/island-logo-white.png';
     const spec = p.flavor_name ? `${p.flavor_name} • ${p.weight || ''}` : (p.weight || '');
     const flavorParam = (p.is_flavor_variant && p.flavor_index !== undefined)
       ? `&flavor=${encodeURIComponent(p.flavor_index)}`
@@ -734,14 +734,17 @@ function renderProductCardHtml(product, i = 0) {
 
   if (badgeText) {
     const safeBadgeColor = product.badge_color ? sanitizeHexColor(product.badge_color, null) : null;
-    const badgeDotColor = safeBadgeColor || (isNew ? '#10b981' : '#ffffff');
+    const badgeDotColor = safeBadgeColor || (isNew ? '#10b981' : null);
     const customStyle = safeBadgeColor
       ? `style="border-color:${safeBadgeColor}55; box-shadow:0 4px 14px ${safeBadgeColor}33;"`
       : '';
+    const dotHtml = badgeDotColor
+      ? `<span class="badge-dot" style="background:${badgeDotColor};"></span>`
+      : `<span class="badge-dot badge-dot--default"></span>`;
 
     topRightBadgeHtml = `
       <span class="product-custom-badge" ${customStyle}>
-        <span class="badge-dot" style="background:${badgeDotColor};"></span>
+        ${dotHtml}
         ${escHTML(badgeText)}
       </span>
     `;
@@ -782,7 +785,7 @@ function renderProductCardHtml(product, i = 0) {
       ${flavorBadgeHtml}
       <div class="product-card-image">
         ${product.primary_image
-          ? `<img src="${escHTML(product.primary_image)}?v=4.3" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
+          ? `<img src="${escHTML(product.primary_image)}?v=11.0" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
           : `<div class="no-image"><i class="fa-solid fa-box"></i></div>`
         }
       </div>
@@ -1044,14 +1047,18 @@ async function loadProductDetail() {
     if (initialImgIndex < 0) initialImgIndex = 0;
     const primaryImage = sortedImages[initialImgIndex] || null;
 
-    window.__productImages = sortedImages.map(img => `${img.image_path}?v=4.3`);
+    window.__productImages = sortedImages.map(img => `${img.image_path}?v=11.0`);
     window.__productImageScales = sortedImages.map(img => clampImageScale(img.display_scale));
     window.__galleryIndex = initialImgIndex;
 
-    const hasSpecs = Array.isArray(product.specs) && product.specs.length > 0;
+    const nfObj = product.nutrition_facts || null;
+    const hasNutrition = Boolean((nfObj && Array.isArray(nfObj.tables) && nfObj.tables.length > 0) || (Array.isArray(product.specs) && product.specs.length > 0));
     const hasIngredients = Boolean(product.ingredients && String(product.ingredients).trim());
-    const hasUsage = Boolean(product.usage_instructions && String(product.usage_instructions).trim());
-    const activeTab = hasSpecs ? 'specs' : (hasIngredients ? 'ingredients' : 'usage');
+    const hasUsage = Boolean(
+      (product.usage_instructions && String(product.usage_instructions).trim())
+      || (nfObj && ((Array.isArray(nfObj.quickGuide) && nfObj.quickGuide.length > 0) || nfObj.storageEn || nfObj.storageSv))
+    );
+    const activeTab = hasNutrition ? 'nutrition' : (hasIngredients ? 'ingredients' : 'usage');
 
     container.innerHTML = `
       <div class="product-detail-grid">
@@ -1063,10 +1070,12 @@ async function loadProductDetail() {
                 <i class="fa-solid fa-chevron-left"></i>
               </button>
             ` : ''}
-            <img id="main-product-image"
-              src="${primaryImage ? `${escHTML(primaryImage.image_path)}?v=4.3` : '/assets/images/island-logo-white.png'}"
-              alt="${escHTML(product.name)}"
-              style="--img-scale:${window.__productImageScales[initialImgIndex] || 1}">
+            <div class="product-gallery-stage">
+              <img id="main-product-image"
+                src="${primaryImage ? `${escHTML(primaryImage.image_path)}?v=11.0` : '/assets/images/island-logo-white.png'}"
+                alt="${escHTML(product.name)}"
+                style="--img-scale:${window.__productImageScales[initialImgIndex] || 1}">
+            </div>
             ${sortedImages.length > 1 ? `
               <button type="button" class="gallery-arrow gallery-arrow-right" onclick="galleryNext()" aria-label="Next image">
                 <i class="fa-solid fa-chevron-right"></i>
@@ -1078,7 +1087,7 @@ async function loadProductDetail() {
               ${sortedImages.map((img, i) => `
                 <button type="button" class="product-gallery-thumb ${i === initialImgIndex ? 'active' : ''}"
                      onclick="galleryGoTo(${i})" aria-label="View product image ${i + 1}">
-                  <img src="${escHTML(img.image_path)}?v=4.3" alt="${escHTML(product.name)} view ${i + 1}">
+                  <img src="${escHTML(img.image_path)}?v=11.0" alt="${escHTML(product.name)} view ${i + 1}">
                 </button>
               `).join('')}
             </div>
@@ -1138,36 +1147,29 @@ async function loadProductDetail() {
           ` : ''}
 
           <!-- Tabs -->
-          ${(hasSpecs || hasIngredients || hasUsage) ? `
+          ${(hasNutrition || hasIngredients || hasUsage) ? `
             <div class="product-tabs">
               <div class="tab-header" role="tablist" aria-label="Product details">
-                ${hasSpecs ? `<button type="button" role="tab" aria-selected="${activeTab === 'specs'}" aria-controls="tab-specs" class="tab-btn ${activeTab === 'specs' ? 'active' : ''}" onclick="switchTab('specs', this)">Specifications</button>` : ''}
+                ${hasNutrition ? `<button type="button" role="tab" aria-selected="${activeTab === 'nutrition'}" aria-controls="tab-nutrition" class="tab-btn ${activeTab === 'nutrition' ? 'active' : ''}" onclick="switchTab('nutrition', this)">Nutrition Facts</button>` : ''}
                 ${hasIngredients ? `<button type="button" role="tab" aria-selected="${activeTab === 'ingredients'}" aria-controls="tab-ingredients" class="tab-btn ${activeTab === 'ingredients' ? 'active' : ''}" onclick="switchTab('ingredients', this)">Ingredients</button>` : ''}
                 ${hasUsage ? `<button type="button" role="tab" aria-selected="${activeTab === 'usage'}" aria-controls="tab-usage" class="tab-btn ${activeTab === 'usage' ? 'active' : ''}" onclick="switchTab('usage', this)">How to Use</button>` : ''}
               </div>
 
-              ${hasSpecs ? `
-                <div class="tab-content ${activeTab === 'specs' ? 'active' : ''}" id="tab-specs" role="tabpanel">
-                  <table class="specs-table">
-                    ${product.specs.map(spec => `
-                      <tr>
-                        <td>${escHTML(spec.spec_name)}</td>
-                        <td>${escHTML(spec.spec_value)}</td>
-                      </tr>
-                    `).join('')}
-                  </table>
+              ${hasNutrition ? `
+                <div class="tab-content ${activeTab === 'nutrition' ? 'active' : ''}" id="tab-nutrition" role="tabpanel">
+                  ${renderNutritionFactsLabel(product)}
                 </div>
               ` : ''}
 
               ${hasIngredients ? `
                 <div class="tab-content ${activeTab === 'ingredients' ? 'active' : ''}" id="tab-ingredients" role="tabpanel">
-                  ${renderBilingual(product.ingredients, 'tab-text')}
+                  ${renderIngredientsTab(product)}
                 </div>
               ` : ''}
 
               ${hasUsage ? `
                 <div class="tab-content ${activeTab === 'usage' ? 'active' : ''}" id="tab-usage" role="tabpanel">
-                  ${renderBilingual(product.usage_instructions, 'tab-text')}
+                  ${renderUsageTab(product)}
                 </div>
               ` : ''}
             </div>
@@ -1261,6 +1263,308 @@ function switchFlavor(index, flavorEl) {
   if (window.__productImages && index < window.__productImages.length) {
     galleryGoTo(index);
   }
+}
+
+function buildNutritionFromSpecs(product) {
+  const specs = Array.isArray(product && product.specs) ? product.specs : [];
+  if (!specs.length) return null;
+
+  const splitRows = specs.map(s => {
+    const rawName = String(s.spec_name || '').trim();
+    const isSub = /^[-–—]\s*/.test(rawName) || /^(of which|varav)\b/i.test(rawName);
+    const cleaned = rawName.replace(/^[-–—]\s*/, '').trim();
+    const slashIdx = cleaned.indexOf(' / ');
+    const name = slashIdx > 0 ? cleaned.slice(0, slashIdx).trim() : cleaned;
+    const nameSv = slashIdx > 0 ? cleaned.slice(slashIdx + 3).trim() : '';
+    const values = String(s.spec_value || '').split(/\s*·\s*/).map(v => v.trim()).filter(Boolean);
+    const lower = name.toLowerCase();
+    return {
+      name,
+      nameSv: nameSv && nameSv.toLowerCase() !== name.toLowerCase() ? nameSv : '',
+      indent: isSub ? 1 : 0,
+      values: values.length ? values : ['—'],
+      bold: !isSub && ['energy', 'fat', 'carbohydrate', 'protein', 'salt'].includes(lower),
+      isEnergy: lower === 'energy',
+      highlight: lower === 'protein'
+    };
+  });
+
+  const maxCols = Math.max(...splitRows.map(r => r.values.length), 1);
+  const hasPercentCol = maxCols >= 2 && splitRows.some(r => /%/.test(r.values[r.values.length - 1] || ''));
+  const hasEnergy = splitRows.some(r => r.isEnergy);
+
+  let columns = ['Per Serving'];
+  if (maxCols === 2) {
+    columns = hasPercentCol ? ['Per Serving', '% NRV*'] : (hasEnergy ? ['Per Serving', 'Per 100 g'] : ['Per Serving', 'Per 100 g / % NRV']);
+  } else if (maxCols >= 3) {
+    columns = ['Per Serving', '2 Servings', '% NRV*'];
+  }
+
+  splitRows.forEach(r => {
+    while (r.values.length < columns.length) r.values.push('—');
+  });
+
+  return {
+    title: 'Nutrition Facts',
+    subtitle: 'Näringsvärde',
+    servingSize: '',
+    servingsPerContainer: product.servings || '',
+    netWeight: product.weight || '',
+    tables: [{
+      kind: hasEnergy ? 'nutrition' : 'active',
+      heading: hasEnergy ? 'Nutritional Values' : 'Active Ingredients',
+      headingSv: hasEnergy ? 'Näringsvärde' : 'Aktiva ingredienser',
+      columns,
+      rows: splitRows
+    }],
+    footnotes: hasPercentCol ? ['* NRV = Nutrient Reference Value / DRI = Dagligt referensintag. — = No established NRV/DRI.'] : [],
+    caffeineNote: '',
+    allergens: ''
+  };
+}
+
+function formatEnergyCell(val) {
+  const s = String(val || '').trim();
+  const match = s.match(/^([\d.,\s]+kJ)\s*\/\s*([\d.,\s]+kcal)$/i);
+  if (match) {
+    return `<span class="nf-energy-kcal">${escHTML(match[2].trim())}</span><span class="nf-energy-kj">${escHTML(match[1].trim())}</span>`;
+  }
+  return escHTML(s);
+}
+
+function renderNutritionFactsLabel(product) {
+  const nf = (product && product.nutrition_facts && Array.isArray(product.nutrition_facts.tables) && product.nutrition_facts.tables.length)
+    ? product.nutrition_facts
+    : buildNutritionFromSpecs(product);
+  if (!nf) return '';
+
+  const servingsCount = nf.servingsPerContainer || product.servings || '';
+  const netWeight = nf.netWeight || product.weight || '';
+  const servingSize = nf.servingSize || '';
+  const defaultStyle = nf.tableStyle === 'horizontal' ? 'horizontal' : 'grid';
+
+  const tablesHtml = nf.tables.map((table, tableIdx) => {
+    const cols = Array.isArray(table.columns) && table.columns.length ? table.columns : ['Per Serving'];
+    const nrvColIdx = cols.findIndex(c => /NRV|DRI|%/i.test(c));
+    const firstColLabel = table.firstColumnLabel
+      || (table.kind === 'nutrition' ? 'Nutrient / Näringsämne' : 'Active / Aktiv');
+    const styleClass = (table.style || defaultStyle) === 'horizontal'
+      ? 'nf-table--horizontal'
+      : 'nf-table--grid';
+
+    const showBanner = nf.tables.length > 1 || (tableIdx === 0 && table.heading && table.heading.toLowerCase() !== (nf.title || 'nutrition facts').toLowerCase());
+    const bannerHtml = showBanner
+      ? `<div class="nf-section-banner">
+           <span class="nf-section-title">${escHTML(table.heading || (table.kind === 'nutrition' ? 'Nutrition Facts' : 'Active Ingredients'))}</span>
+           ${table.headingSv ? `<span class="nf-section-title-sv">${escHTML(table.headingSv)}</span>` : ''}
+         </div>`
+      : '';
+
+    const rowsHtml = (table.rows || []).map(row => {
+      const classes = [];
+      if (row.isEnergy) classes.push('nf-row--energy');
+      if (row.bold) classes.push('nf-row--bold');
+      if (row.highlight) classes.push('nf-row--highlight');
+      if (row.indent) classes.push('nf-row--indent');
+
+      const valsHtml = cols.map((_, cIdx) => {
+        const rawVal = (row.values && row.values[cIdx] !== undefined) ? row.values[cIdx] : '—';
+        const isNrv = cIdx === nrvColIdx;
+        const isEmpty = rawVal === '—' || rawVal === '-' || rawVal === '';
+        if (row.isEnergy && !isNrv) {
+          return `<td class="nf-col-val">${formatEnergyCell(rawVal)}</td>`;
+        }
+        if (isNrv) {
+          return `<td class="nf-col-nrv ${isEmpty ? 'nf-col-nrv--empty' : ''}">${escHTML(rawVal)}</td>`;
+        }
+        return `<td class="nf-col-val">${escHTML(rawVal)}</td>`;
+      }).join('');
+
+      return `
+        <tr class="${classes.join(' ')}">
+          <td>
+            <div class="nf-name-wrap">
+              <span class="nf-name-main">
+                <span class="nf-name-en">${escHTML(row.name)}</span>
+                ${row.note ? `<span class="nf-note-badge">${escHTML(row.note)}</span>` : ''}
+              </span>
+              ${row.nameSv ? `<span class="nf-name-sv">${escHTML(row.nameSv)}</span>` : ''}
+            </div>
+          </td>
+          ${valsHtml}
+        </tr>
+      `;
+    }).join('');
+
+    return `
+      <div class="nf-table-block">
+        ${bannerHtml}
+        <div class="nf-table-wrap">
+          <table class="nf-table ${styleClass}">
+            <thead>
+              <tr>
+                <th scope="col">${escHTML(firstColLabel)}</th>
+                ${cols.map(col => `<th scope="col">${escHTML(col)}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const hasMeta = Boolean(servingsCount || netWeight || servingSize);
+  const hasFooter = Boolean((nf.footnotes && nf.footnotes.length) || nf.caffeineNote || nf.allergens);
+  const hasOrigin = Boolean(nf.manufacturer || nf.ean);
+
+  return `
+    <div class="nf-label" role="region" aria-label="Nutrition Facts">
+      <div class="nf-header">
+        <h3 class="nf-title">${escHTML(nf.title || 'Nutrition Facts')}</h3>
+        <span class="nf-subtitle">${escHTML(nf.subtitle || 'NÄRINGSVÄRDE')}</span>
+      </div>
+
+      ${hasMeta ? `
+        <div class="nf-meta">
+          ${(servingsCount || netWeight) ? `
+            <div class="nf-meta-row">
+              <span>${servingsCount ? `${escHTML(formatServings(servingsCount))} per container` : 'Package size'}</span>
+              ${netWeight ? `<span class="nf-meta-weight">${/capsule|tablet|softgel/i.test(netWeight) ? escHTML(netWeight) : `Net Wt. ${escHTML(netWeight)}`}</span>` : ''}
+            </div>
+          ` : ''}
+          ${servingSize ? `
+            <div class="nf-meta-row nf-meta-row--serving">
+              <span>Serving size</span>
+              <span>${escHTML(servingSize)}</span>
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
+
+      <div class="nf-bar-thick" aria-hidden="true"></div>
+      ${tablesHtml}
+
+      ${hasFooter ? `
+        <div class="nf-bar-medium" aria-hidden="true"></div>
+        <div class="nf-footer">
+          ${nf.footnotes && nf.footnotes.length ? `
+            <div class="nf-footnotes">
+              ${nf.footnotes.map(note => `<p class="nf-footnote">${escHTML(note)}</p>`).join('')}
+            </div>
+          ` : ''}
+          ${nf.caffeineNote ? `
+            <div class="nf-caffeine-box">
+              <i class="fa-solid fa-bolt"></i>
+              <span>${escHTML(nf.caffeineNote)}</span>
+            </div>
+          ` : ''}
+          ${nf.allergens ? `
+            <div class="nf-allergen-box">
+              <span class="nf-allergen-tag">Allergens:</span>
+              <span>${escHTML(nf.allergens)}</span>
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
+
+      ${hasOrigin ? `
+        <div class="nf-origin-bar">
+          <div class="nf-quality-badges">
+            <span class="nf-quality-pill"><i class="fa-solid fa-shield-halved"></i> Made in Sweden</span>
+            <span class="nf-quality-pill"><i class="fa-solid fa-check-double"></i> GMP &amp; HACCP</span>
+            <span class="nf-quality-pill"><i class="fa-solid fa-award"></i> Halal Suitable</span>
+          </div>
+          <div class="nf-origin-meta">
+            ${nf.manufacturer ? `<span>${escHTML(nf.manufacturer)}</span>` : '<span></span>'}
+            ${nf.ean ? `<span class="nf-ean-code">EAN ${escHTML(nf.ean)}</span>` : ''}
+          </div>
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function getQuickGuideIconHtml(iconKey) {
+  const map = {
+    scoop: 'fa-solid fa-spoon',
+    shaker: 'fa-solid fa-bottle-water',
+    sunmoon: 'fa-solid fa-circle-half-stroke',
+    workout: 'fa-solid fa-dumbbell',
+    capsule: 'fa-solid fa-capsules',
+    tablet: 'fa-solid fa-tablets',
+    clock: 'fa-regular fa-clock'
+  };
+  return `<i class="${map[iconKey] || 'fa-regular fa-clock'}"></i>`;
+}
+
+function renderQuickUsageGuide(quickGuide) {
+  if (!Array.isArray(quickGuide) || !quickGuide.length) return '';
+  return `
+    <div class="usage-quick-guide" aria-label="Quick usage guide">
+      ${quickGuide.map(step => `
+        <div class="usage-guide-card">
+          <div class="usage-guide-icon">${getQuickGuideIconHtml(step.icon)}</div>
+          ${step.label ? `<div class="usage-guide-label">${escHTML(step.label)}</div>` : ''}
+          ${step.detail ? `<div class="usage-guide-detail">${escHTML(step.detail)}</div>` : ''}
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function stripStorageFromUsageText(raw) {
+  return String(raw || '')
+    .split(/\n{2,}/)
+    .filter(p => !/^(Storage:|Förvaring:|Keep out of reach of young children\.|Förvaras utom räckhåll för små barn\.)/i.test(p.trim()))
+    .join('\n\n')
+    .trim();
+}
+
+function renderUsageTab(product) {
+  const nf = (product && product.nutrition_facts) || {};
+  const guideHtml = renderQuickUsageGuide(nf.quickGuide);
+  const hasStorageCard = Boolean(nf.storageEn || nf.storageSv);
+
+  // Avoid visual duplication if storage card renders Storage/Förvaring separately
+  let usageRaw = String(product.usage_instructions || '').trim();
+  if (hasStorageCard && usageRaw) {
+    const parts = usageRaw.split(/\nSvenska\n/);
+    const enClean = stripStorageFromUsageText(parts[0]);
+    const svClean = parts.length > 1 ? stripStorageFromUsageText(parts.slice(1).join('\nSvenska\n')) : '';
+    usageRaw = svClean ? `${enClean}\n\nSvenska\n${svClean}` : enClean;
+  }
+
+  const directionsHtml = usageRaw ? renderBilingual(usageRaw, 'tab-text') : '';
+  const storageHtml = hasStorageCard ? `
+    <div class="usage-storage-card">
+      <div class="usage-storage-head"><i class="fa-solid fa-box-archive"></i> Storage &amp; Best Before · Förvaring</div>
+      ${nf.storageEn ? `<p class="usage-storage-line">${escHTML(nf.storageEn)}</p>` : ''}
+      ${nf.storageSv ? `<p class="usage-storage-line usage-storage-line--sv">${escHTML(nf.storageSv)}</p>` : ''}
+    </div>
+  ` : '';
+
+  const originHtml = (nf.manufacturer || nf.ean) ? `
+    <div class="usage-origin-footer">
+      ${nf.manufacturer ? `<span>${escHTML(nf.manufacturer)}</span>` : '<span></span>'}
+      ${nf.ean ? `<span class="nf-ean-code">EAN ${escHTML(nf.ean)}</span>` : ''}
+    </div>
+  ` : '';
+
+  return `${guideHtml}${directionsHtml}${storageHtml}${originHtml}`;
+}
+
+function renderIngredientsTab(product) {
+  const nf = (product && product.nutrition_facts) || {};
+  const allergenHtml = nf.allergens ? `
+    <div class="ingredients-allergen-banner" role="note">
+      <i class="fa-solid fa-triangle-exclamation"></i>
+      <div><strong>Allergen Information:</strong> ${escHTML(nf.allergens)}</div>
+    </div>
+  ` : '';
+  return `${allergenHtml}${renderBilingual(product.ingredients, 'tab-text')}`;
 }
 
 function renderBilingual(text, className) {
@@ -1684,7 +1988,7 @@ async function initHeroSlider() {
       }
 
       if (productImg && p.primary_image) {
-        productImg.src = `${p.primary_image}?v=4.3`;
+        productImg.src = `${p.primary_image}?v=11.0`;
         productImg.alt = p.name;
         productImg.style.setProperty('--img-scale', String(imageScaleForPath(p.images, p.primary_image)));
         productImg.classList.toggle('hero-img--giant', isHeavyProduct(p));
@@ -1800,7 +2104,7 @@ async function initHeroSlider() {
     const nextProd = products[(idx + 1) % products.length];
     if (nextProd && nextProd.primary_image) {
       const img = new Image();
-      img.src = `${nextProd.primary_image}?v=4.3`;
+      img.src = `${nextProd.primary_image}?v=11.0`;
     }
   }
 
