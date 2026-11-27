@@ -851,17 +851,15 @@ function parseProductFile(filename) {
     ? `${baseName} ${flavor}`
     : baseName;
   const normalizedBase = baseName.trim().toUpperCase();
-  const name = normalizedBase === 'GAINER' ? 'X-GAINER' : normalizedBase;
+  const NAME_OVERRIDES = {
+    'WHEY X3': 'WHEY X3 PROTEIN COMPLEX',
+    'GAINER': 'X-GAINER',
+    'AMINO ELECTROLYTES': 'AMINO ELECTROLYTES EAA & BCAA'
+  };
+  const name = NAME_OVERRIDES[normalizedBase] || normalizedBase;
 
-  // Append Storage & Best Before from the official wraparound label PNGs to usage instructions
   const enUsageParts = [...(enDirections.length ? enDirections : usage.en)];
   const svUsageParts = [...(svDirections.length ? svDirections : usage.sv)];
-  if (labelMeta.storage && labelMeta.storage.en && !enUsageParts.some(l => /Best before|Storage:/i.test(l))) {
-    enUsageParts.push(labelMeta.storage.en);
-  }
-  if (labelMeta.storage && labelMeta.storage.sv && !svUsageParts.some(l => /Bäst före|Förvaring:/i.test(l))) {
-    svUsageParts.push(labelMeta.storage.sv);
-  }
 
   const ingredientsEn = (sections.INGREDIENTS_EN || []).map(line => line.trim()).filter(Boolean).join('\n');
   const ingredientsSe = (sections.INGREDIENTS_SE || []).map(line => line.trim()).filter(Boolean).join('\n');
@@ -922,10 +920,10 @@ function parseProductFile(filename) {
     servingSize,
     servingsPerContainer: servings,
     netWeight: weight,
-    ean: labelMeta.ean || '',
-    manufacturer: MANUFACTURER_INFO,
-    storageEn: labelMeta.storage ? labelMeta.storage.en : '',
-    storageSv: labelMeta.storage ? labelMeta.storage.sv : '',
+    ean: '',
+    manufacturer: '',
+    storageEn: '',
+    storageSv: '',
     quickGuide: Array.isArray(labelMeta.quickGuide) ? labelMeta.quickGuide : [],
     tables: tables.map(({ kind, style, firstColumnLabel, heading, headingSv, columns, rows }) => ({
       kind,

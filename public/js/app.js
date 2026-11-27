@@ -308,7 +308,7 @@ function initNavSearch() {
   }
 
   function renderProductRow(p) {
-    const img = p.primary_image ? `${escHTML(p.primary_image)}?v=12.0` : '/assets/images/island-logo-white.png';
+    const img = p.primary_image ? `${escHTML(p.primary_image)}?v=13.0` : '/assets/images/island-logo-white.png';
     const spec = p.flavor_name ? `${p.flavor_name} • ${p.weight || ''}` : (p.weight || '');
     const flavorParam = (p.is_flavor_variant && p.flavor_index !== undefined)
       ? `&flavor=${encodeURIComponent(p.flavor_index)}`
@@ -785,7 +785,7 @@ function renderProductCardHtml(product, i = 0) {
       ${flavorBadgeHtml}
       <div class="product-card-image">
         ${product.primary_image
-          ? `<img src="${escHTML(product.primary_image)}?v=12.0" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
+          ? `<img src="${escHTML(product.primary_image)}?v=13.0" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
           : `<div class="no-image"><i class="fa-solid fa-box"></i></div>`
         }
       </div>
@@ -1047,7 +1047,7 @@ async function loadProductDetail() {
     if (initialImgIndex < 0) initialImgIndex = 0;
     const primaryImage = sortedImages[initialImgIndex] || null;
 
-    window.__productImages = sortedImages.map(img => `${img.image_path}?v=12.0`);
+    window.__productImages = sortedImages.map(img => `${img.image_path}?v=13.0`);
     window.__productImageScales = sortedImages.map(img => clampImageScale(img.display_scale));
     window.__galleryIndex = initialImgIndex;
 
@@ -1072,7 +1072,7 @@ async function loadProductDetail() {
             ` : ''}
             <div class="product-gallery-stage">
               <img id="main-product-image"
-                src="${primaryImage ? `${escHTML(primaryImage.image_path)}?v=12.0` : '/assets/images/island-logo-white.png'}"
+                src="${primaryImage ? `${escHTML(primaryImage.image_path)}?v=13.0` : '/assets/images/island-logo-white.png'}"
                 alt="${escHTML(product.name)}"
                 style="--img-scale:${window.__productImageScales[initialImgIndex] || 1}">
             </div>
@@ -1087,7 +1087,7 @@ async function loadProductDetail() {
               ${sortedImages.map((img, i) => `
                 <button type="button" class="product-gallery-thumb ${i === initialImgIndex ? 'active' : ''}"
                      onclick="galleryGoTo(${i})" aria-label="View product image ${i + 1}">
-                  <img src="${escHTML(img.image_path)}?v=12.0" alt="${escHTML(product.name)} view ${i + 1}">
+                  <img src="${escHTML(img.image_path)}?v=13.0" alt="${escHTML(product.name)} view ${i + 1}">
                 </button>
               `).join('')}
             </div>
@@ -1418,7 +1418,6 @@ function renderNutritionFactsLabel(product) {
 
   const hasMeta = Boolean(servingsCount || netWeight || servingSize);
   const hasFooter = Boolean((nf.footnotes && nf.footnotes.length) || nf.caffeineNote || nf.allergens);
-  const hasOrigin = Boolean(nf.manufacturer || nf.ean);
 
   return `
     <div class="nf-label" role="region" aria-label="Nutrition Facts">
@@ -1469,20 +1468,6 @@ function renderNutritionFactsLabel(product) {
           ` : ''}
         </div>
       ` : ''}
-
-      ${hasOrigin ? `
-        <div class="nf-origin-bar">
-          <div class="nf-quality-badges">
-            <span class="nf-quality-pill"><i class="fa-solid fa-shield-halved"></i> Made in Sweden</span>
-            <span class="nf-quality-pill"><i class="fa-solid fa-check-double"></i> GMP &amp; HACCP</span>
-            <span class="nf-quality-pill"><i class="fa-solid fa-award"></i> Halal Suitable</span>
-          </div>
-          <div class="nf-origin-meta">
-            ${nf.manufacturer ? `<span>${escHTML(nf.manufacturer)}</span>` : '<span></span>'}
-            ${nf.ean ? `<span class="nf-ean-code">EAN ${escHTML(nf.ean)}</span>` : ''}
-          </div>
-        </div>
-      ` : ''}
     </div>
   `;
 }
@@ -1526,11 +1511,9 @@ function stripStorageFromUsageText(raw) {
 function renderUsageTab(product) {
   const nf = (product && product.nutrition_facts) || {};
   const guideHtml = renderQuickUsageGuide(nf.quickGuide);
-  const hasStorageCard = Boolean(nf.storageEn || nf.storageSv);
 
-  // Avoid visual duplication if storage card renders Storage/Förvaring separately
   let usageRaw = String(product.usage_instructions || '').trim();
-  if (hasStorageCard && usageRaw) {
+  if (usageRaw) {
     const parts = usageRaw.split(/\nSvenska\n/);
     const enClean = stripStorageFromUsageText(parts[0]);
     const svClean = parts.length > 1 ? stripStorageFromUsageText(parts.slice(1).join('\nSvenska\n')) : '';
@@ -1538,22 +1521,7 @@ function renderUsageTab(product) {
   }
 
   const directionsHtml = usageRaw ? renderBilingual(usageRaw, 'tab-text') : '';
-  const storageHtml = hasStorageCard ? `
-    <div class="usage-storage-card">
-      <div class="usage-storage-head"><i class="fa-solid fa-box-archive"></i> Storage &amp; Best Before · Förvaring</div>
-      ${nf.storageEn ? `<p class="usage-storage-line">${escHTML(nf.storageEn)}</p>` : ''}
-      ${nf.storageSv ? `<p class="usage-storage-line usage-storage-line--sv">${escHTML(nf.storageSv)}</p>` : ''}
-    </div>
-  ` : '';
-
-  const originHtml = (nf.manufacturer || nf.ean) ? `
-    <div class="usage-origin-footer">
-      ${nf.manufacturer ? `<span>${escHTML(nf.manufacturer)}</span>` : '<span></span>'}
-      ${nf.ean ? `<span class="nf-ean-code">EAN ${escHTML(nf.ean)}</span>` : ''}
-    </div>
-  ` : '';
-
-  return `${guideHtml}${directionsHtml}${storageHtml}${originHtml}`;
+  return `${guideHtml}${directionsHtml}`;
 }
 
 function renderIngredientsTab(product) {
@@ -1988,7 +1956,7 @@ async function initHeroSlider() {
       }
 
       if (productImg && p.primary_image) {
-        productImg.src = `${p.primary_image}?v=12.0`;
+        productImg.src = `${p.primary_image}?v=13.0`;
         productImg.alt = p.name;
         productImg.style.setProperty('--img-scale', String(imageScaleForPath(p.images, p.primary_image)));
         productImg.classList.toggle('hero-img--giant', isHeavyProduct(p));
@@ -2104,7 +2072,7 @@ async function initHeroSlider() {
     const nextProd = products[(idx + 1) % products.length];
     if (nextProd && nextProd.primary_image) {
       const img = new Image();
-      img.src = `${nextProd.primary_image}?v=12.0`;
+      img.src = `${nextProd.primary_image}?v=13.0`;
     }
   }
 

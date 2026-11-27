@@ -1460,9 +1460,9 @@ async function showProductForm(id = null, initialTab = 'basics') {
               <!-- Editable Tables Container -->
               <div id="nf-tables-container" class="nf-tables-container"></div>
 
-              <!-- Collapsible Label Header, Barcode & Footnotes -->
+              <!-- Collapsible Label Header, Serving Size & Footnotes -->
               <details class="more-details" style="margin-top:16px;" open>
-                <summary><i class="fa-solid fa-barcode" style="margin-right:6px;"></i> Label Header, Serving Size, EAN Barcode &amp; Footnotes</summary>
+                <summary><i class="fa-solid fa-heading" style="margin-right:6px;"></i> Label Header, Serving Size &amp; Footnotes</summary>
                 <div style="padding-top:10px;">
                   <div class="form-row">
                     <div class="form-group">
@@ -1480,18 +1480,8 @@ async function showProductForm(id = null, initialTab = 'basics') {
                       <input type="text" id="nf-serving-size" placeholder="e.g. 30 g (1 scoop) or 2 capsules" oninput="nfUpdateMeta('servingSize', this.value)">
                     </div>
                     <div class="form-group">
-                      <label for="nf-ean">EAN-13 Barcode</label>
-                      <input type="text" id="nf-ean" placeholder="e.g. 9504000533038" oninput="nfUpdateMeta('ean', this.value)">
-                    </div>
-                  </div>
-                  <div class="form-row">
-                    <div class="form-group">
                       <label for="nf-caffeine">Caffeine / Special Advisory</label>
                       <input type="text" id="nf-caffeine" placeholder="e.g. Contains caffeine. Not recommended for children..." oninput="nfUpdateMeta('caffeineNote', this.value)">
-                    </div>
-                    <div class="form-group">
-                      <label for="nf-manufacturer">Manufacturer / Origin Line</label>
-                      <input type="text" id="nf-manufacturer" placeholder="Manufactured in Sweden by 13:E PROTEIN IMPORT..." oninput="nfUpdateMeta('manufacturer', this.value)">
                     </div>
                   </div>
                   <div class="form-group" style="margin-bottom:4px;">
@@ -1526,9 +1516,9 @@ async function showProductForm(id = null, initialTab = 'basics') {
             </section>
 
             <section class="form-section">
-              <h4>How to Use &amp; Storage</h4>
+              <h4>How to Use</h4>
               <p class="section-help">Enter English and Swedish separately — they automatically format into clean bilingual sections on the website.</p>
-              <div class="bilingual-grid" style="margin-bottom:16px;">
+              <div class="bilingual-grid">
                 <div class="form-group" style="margin-bottom:0;">
                   <label for="product-usage-en"><span class="lang-tag">EN</span> Directions (English)</label>
                   <textarea id="product-usage-en" rows="5" placeholder="Mix 1 scoop (30 g) with 300–400 ml water or milk...">${escHTML(usageBi.en)}</textarea>
@@ -1536,16 +1526,6 @@ async function showProductForm(id = null, initialTab = 'basics') {
                 <div class="form-group" style="margin-bottom:0;">
                   <label for="product-usage-sv"><span class="lang-tag">SV</span> Användning (Svenska)</label>
                   <textarea id="product-usage-sv" rows="5" placeholder="Blanda 1 skopa (30 g) med 3–4 dl vatten eller mjölk...">${escHTML(usageBi.sv)}</textarea>
-                </div>
-              </div>
-              <div class="form-row">
-                <div class="form-group" style="margin-bottom:0;">
-                  <label for="nf-storage-en"><span class="lang-tag">EN</span> Storage &amp; Best Before</label>
-                  <input type="text" id="nf-storage-en" placeholder="Store in a cool, dry place, tightly closed..." oninput="nfUpdateMeta('storageEn', this.value)">
-                </div>
-                <div class="form-group" style="margin-bottom:0;">
-                  <label for="nf-storage-sv"><span class="lang-tag">SV</span> Förvaring &amp; Bäst före</label>
-                  <input type="text" id="nf-storage-sv" placeholder="Förvaras torrt och svalt, väl försluten..." oninput="nfUpdateMeta('storageSv', this.value)">
                 </div>
               </div>
             </section>
@@ -1805,7 +1785,7 @@ async function hideProductForm(force = false) {
 }
 
 // ===== NUTRITION FACTS TABLE BUILDER (Full Admin Privileges) =====
-const DEFAULT_MANUFACTURER_LINE = 'Manufactured in Sweden by 13:E PROTEIN IMPORT · Speditionsvägen 45, 142 50 Skogås, Stockholm';
+const DEFAULT_MANUFACTURER_LINE = '';
 const NF_QUICK_ICONS = [
   { key: 'scoop', label: 'Scoop (Portion)', fa: 'fa-solid fa-spoon' },
   { key: 'shaker', label: 'Shaker / Water', fa: 'fa-solid fa-bottle-water' },
@@ -2521,13 +2501,13 @@ function renderAdminNutritionPreview() {
     const guideSteps = (nfBuilderState && Array.isArray(nfBuilderState.quickGuide))
       ? nfBuilderState.quickGuide.filter(g => (g.label || '').trim() || (g.detail || '').trim())
       : [];
-    const storageEn = (nfBuilderState && nfBuilderState.storageEn) ? nfBuilderState.storageEn.trim() : '';
-    const storageSv = (nfBuilderState && nfBuilderState.storageSv) ? nfBuilderState.storageSv.trim() : '';
     const allergens = (nfBuilderState && nfBuilderState.allergens) ? nfBuilderState.allergens.trim() : '';
     const rawUsageEn = document.getElementById('product-usage-en')?.value.trim() || '';
-    const usageEn = (storageEn || storageSv)
-      ? rawUsageEn.split(/\n{2,}/).filter(p => !/^(Storage:|Förvaring:|Keep out of reach of young children\.|Förvaras utom räckhåll för små barn\.)/i.test(p.trim())).join('\n\n').trim()
-      : rawUsageEn;
+    const usageEn = rawUsageEn
+      .split(/\n{2,}/)
+      .filter(p => !/^(Storage:|Förvaring:|Keep out of reach of young children\.|Förvaras utom räckhåll för små barn\.)/i.test(p.trim()))
+      .join('\n\n')
+      .trim();
 
     const guideHtml = guideSteps.length ? `
       <div class="usage-quick-guide" style="margin-bottom:12px;">
@@ -2545,13 +2525,6 @@ function renderAdminNutritionPreview() {
       <div class="usage-preview-card">
         ${guideHtml}
         ${usageEn ? `<div class="usage-preview-text">${escHTML(usageEn).slice(0, 260)}${usageEn.length > 260 ? '…' : ''}</div>` : ''}
-        ${(storageEn || storageSv) ? `
-          <div class="usage-preview-storage">
-            <div class="usage-preview-storage-head"><i class="fa-solid fa-box-archive"></i> Storage &amp; Best Before</div>
-            ${storageEn ? `<p>${escHTML(storageEn)}</p>` : ''}
-            ${storageSv ? `<p class="is-sv">${escHTML(storageSv)}</p>` : ''}
-          </div>
-        ` : ''}
         ${allergens ? `
           <div class="nf-allergen-box" style="margin-top:10px;">
             <span class="nf-allergen-tag">Allergens:</span>
@@ -2630,7 +2603,6 @@ function renderAdminNutritionPreview() {
     ? (/capsule|tablet|softgel|serving/i.test(nf.servingsPerContainer) ? nf.servingsPerContainer : `${nf.servingsPerContainer} Servings`)
     : '';
   const hasFooter = Boolean(nf.footnotes.length || nf.caffeineNote || nf.allergens);
-  const hasOrigin = Boolean(nf.manufacturer || nf.ean);
 
   labelBox.innerHTML = `
     <div class="nf-label">
@@ -2662,19 +2634,6 @@ function renderAdminNutritionPreview() {
           ${nf.footnotes.length ? `<div class="nf-footnotes">${nf.footnotes.map(n => `<p class="nf-footnote">${escHTML(n)}</p>`).join('')}</div>` : ''}
           ${nf.caffeineNote ? `<div class="nf-caffeine-box"><i class="fa-solid fa-bolt"></i><span>${escHTML(nf.caffeineNote)}</span></div>` : ''}
           ${nf.allergens ? `<div class="nf-allergen-box"><span class="nf-allergen-tag">Allergens:</span><span>${escHTML(nf.allergens)}</span></div>` : ''}
-        </div>
-      ` : ''}
-      ${hasOrigin ? `
-        <div class="nf-origin-bar">
-          <div class="nf-quality-badges">
-            <span class="nf-quality-pill"><i class="fa-solid fa-shield-halved"></i> Made in Sweden</span>
-            <span class="nf-quality-pill"><i class="fa-solid fa-check-double"></i> GMP &amp; HACCP</span>
-            <span class="nf-quality-pill"><i class="fa-solid fa-award"></i> Halal Suitable</span>
-          </div>
-          <div class="nf-origin-meta">
-            ${nf.manufacturer ? `<span>${escHTML(nf.manufacturer)}</span>` : '<span></span>'}
-            ${nf.ean ? `<span class="nf-ean-code">EAN ${escHTML(nf.ean)}</span>` : ''}
-          </div>
         </div>
       ` : ''}
     </div>

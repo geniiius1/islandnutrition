@@ -92,7 +92,7 @@ async function run() {
 
   const ssrChoco = await request(`/product.html?id=${choco.id}`);
   assert(ssrChoco.status === 200, 'Chocolate Muffin product page returns 200');
-  assert(ssrChoco.text.includes('WHEY X3 (Chocolate Muffin) - Island Nutrition'), 'SSR title uses uppercase packaging name WHEY X3 with flavor disambiguation');
+  assert(ssrChoco.text.includes('WHEY X3 PROTEIN COMPLEX (Chocolate Muffin) - Island Nutrition'), 'SSR title uses WHEY X3 PROTEIN COMPLEX with flavor disambiguation');
   assert(ssrChoco.text.includes('application/ld+json'), 'SSR injects Schema.org Product JSON-LD');
 
   const legacySlug = await request('/product.html?slug=whey-x3');
@@ -111,7 +111,9 @@ async function run() {
   assert(choco.specs.length >= 5, `Chocolate Muffin nutrition specs were imported (got ${choco.specs.length})`);
   assert(choco.nutrition_facts && Array.isArray(choco.nutrition_facts.tables) && choco.nutrition_facts.tables.length === 1, 'Chocolate Muffin returns structured Nutrition Facts label data');
   assert(choco.nutrition_facts.tableStyle === 'horizontal' && choco.nutrition_facts.tables[0].style === 'horizontal', 'Whey X3 preserves horizontal-rule label table design');
-  assert(choco.nutrition_facts.ean === '9504000533038' && choco.nutrition_facts.quickGuide.length === 3, 'Whey X3 includes EAN-13 barcode and 3-step quick-guide icons');
+  assert(choco.name === 'WHEY X3 PROTEIN COMPLEX' && choco.nutrition_facts.quickGuide.length === 3, 'Whey X3 is named WHEY X3 PROTEIN COMPLEX and includes 3-step quick-guide icons');
+  const amino = (await request('/api/products/amino-electrolytes-pineapple')).json;
+  assert(amino && amino.name === 'AMINO ELECTROLYTES EAA & BCAA', 'Amino Electrolytes is named AMINO ELECTROLYTES EAA & BCAA');
   const gainer = (await request('/api/products/gainer-chocolate')).json;
   assert(gainer && gainer.nutrition_facts && gainer.nutrition_facts.tables.length === 2, 'Gainer Chocolate returns both Nutritional Values and Active Ingredients tables');
   assert(gainer.nutrition_facts.tableStyle === 'grid', 'Gainer Chocolate preserves bordered grid label table design');
@@ -131,16 +133,24 @@ async function run() {
   }
   assert(badNames.length === 0, `All 27 product names are ALL CAPS without flavor (${badNames.length ? badNames.join(', ') : '27/27 clean'})`);
 
-  // Verify ALL 27 products carry structured label metadata (tables, quickGuide, EAN, storage)
+  // Verify ALL 27 products carry structured tables & quickGuide, with NO manufacturer/EAN/storage blocks
   let missingMeta = [];
+  let unwantedOrigin = [];
   for (const p of prodsRes.json) {
     const full = (await request(`/api/products/${p.id}`)).json;
     const nf = full && full.nutrition_facts;
-    if (!nf || !Array.isArray(nf.tables) || !nf.tables.length || !Array.isArray(nf.quickGuide) || !nf.quickGuide.length || !nf.ean || !nf.storageEn) {
+    if (!nf || !Array.isArray(nf.tables) || !nf.tables.length || !Array.isArray(nf.quickGuide) || !nf.quickGuide.length) {
       missingMeta.push(p.slug);
     }
+    if (nf && (nf.ean || nf.manufacturer || nf.storageEn || nf.storageSv)) {
+      unwantedOrigin.push(p.slug);
+    }
+    if (/13:E PROTEIN IMPORT|Storage:|Förvaring:|Keep out of reach of young children|Förvaras utom räckhåll/i.test(full.usage_instructions || '')) {
+      unwantedOrigin.push(`${p.slug}(usage)`);
+    }
   }
-  assert(missingMeta.length === 0, `All 27 products have structured tables, quick-guide icons, EAN, and storage (${missingMeta.length ? 'missing: ' + missingMeta.join(', ') : '27/27 complete'})`);
+  assert(missingMeta.length === 0, `All 27 products have structured tables and quick-guide icons (${missingMeta.length ? 'missing: ' + missingMeta.join(', ') : '27/27 complete'})`);
+  assert(unwantedOrigin.length === 0, `Zero products contain manufacturer, EAN, or Storage & Best Before blocks (${unwantedOrigin.length ? unwantedOrigin.join(', ') : '27/27 clean'})`);
 
   // 3. Original photo bytes from productImages
   console.log('\n[3] Original photo bytes (productImages)');
@@ -206,6 +216,7 @@ async function run() {
   assert(!appJs.includes('product-card-desc'), 'Product cards have zero description text (.product-card-desc removed)');
   assert(!appJs.includes('product-card-flavors'), 'Product cards have zero bottom flavor row (+2 more removed)');
   assert(!appJs.includes('gallery-counter'), 'Product detail gallery has zero 1/3 image counter pill (.gallery-counter removed)');
+  assert(!appJs.includes('nf-origin-bar') && !appJs.includes('usage-storage-card') && !appJs.includes('usage-origin-footer'), 'Storefront has zero quality-badge/manufacturer/EAN/storage footer blocks');
 
   // 5. Site Settings, Customer Inquiries & Admin Protection
   console.log('\n[5] Inquiries, Site Settings & Admin CMS Round-Trip');
