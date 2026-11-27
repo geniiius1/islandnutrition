@@ -3839,3 +3839,33 @@ img { max-width: 100%; display: block; }
     padding: 16px;
   }
 }
+
+/* Additional Categories Multi-Select Chips */
+.extra-cat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+.extra-cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--admin-border, rgba(255, 255, 255, 0.14));
+  background: var(--admin-surface-2, rgba(255, 255, 255, 0.04));
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.extra-cat-chip:has(input:checked) {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+}
+.extra-cat-chip input {
+  accent-color: #10b981;
+  margin: 0;
+}

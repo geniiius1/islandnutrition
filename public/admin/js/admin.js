@@ -921,7 +921,13 @@ async function loadProductsPage(container) {
 
 function renderProductRows(list) {
   return list.map(p => {
-    const searchBlob = `${p.name || ''} ${p.category_name || ''} ${p.flavor_names || ''} ${p.weight || ''} ${p.servings || ''}`.toLowerCase();
+    const catIds = Array.isArray(p.category_ids) && p.category_ids.length
+      ? p.category_ids
+      : (p.category_id ? [p.category_id] : []);
+    const catNames = Array.isArray(p.category_names) && p.category_names.length
+      ? p.category_names
+      : (p.category_name ? [p.category_name] : ['None']);
+    const searchBlob = `${p.name || ''} ${catNames.join(' ')} ${p.flavor_names || ''} ${p.weight || ''} ${p.servings || ''}`.toLowerCase();
     const nfSum = p.nutrition_summary || { tables: 0, rows: 0, style: '' };
     const hasNf = nfSum.tables > 0;
 
@@ -929,6 +935,7 @@ function renderProductRows(list) {
       <tr class="admin-product-row"
           data-id="${Number(p.id)}"
           data-category-id="${p.category_id || ''}"
+          data-category-ids="${catIds.join(',')}"
           data-featured="${p.is_featured ? '1' : '0'}"
           data-hero="${p.is_hero ? '1' : '0'}"
           data-badge="${p.is_new || p.badge_text ? '1' : '0'}"
@@ -949,7 +956,9 @@ function renderProductRows(list) {
           </div>
         </td>
         <td>
-          <span class="admin-category-tag">${escHTML(p.category_name || 'None')}</span>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;">
+            ${catNames.map(cn => `<span class="admin-category-tag">${escHTML(cn)}</span>`).join('')}
+          </div>
         </td>
         <td>
           <button type="button" class="nf-status-pill ${hasNf ? 'is-ready' : 'is-empty'}" onclick="showProductForm(${Number(p.id)}, 'nutrition')" title="Edit Nutrition Facts tables">
@@ -1063,13 +1072,14 @@ function filterAdminProducts() {
   rows.forEach(row => {
     const rowSearch = row.dataset.search || '';
     const rowCat = row.dataset.categoryId || '';
+    const rowCatIds = (row.dataset.categoryIds || rowCat).split(',').filter(Boolean);
     const isFeatured = row.dataset.featured === '1';
     const isHero = row.dataset.hero === '1';
     const isBadged = row.dataset.badge === '1';
     const hasNf = row.dataset.hasNf === '1';
 
     const matchesQuery = !query || rowSearch.includes(query);
-    const matchesCat = !categoryId || rowCat === categoryId;
+    const matchesCat = !categoryId || rowCat === categoryId || rowCatIds.includes(categoryId);
     let matchesStatus = true;
     if (status === 'featured') matchesStatus = isFeatured;
     else if (status === 'hero') matchesStatus = isHero;
@@ -1276,13 +1286,32 @@ async function showProductForm(id = null, initialTab = 'basics') {
                   <input type="text" id="product-name" required value="${product ? escHTML(product.name) : ''}" placeholder="e.g. Whey X3 Chocolate Muffin">
                 </div>
                 <div class="form-group">
-                  <label for="product-category">Category *</label>
+                  <label for="product-category">Primary Category *</label>
                   <select id="product-category" required>
                     <option value="">Select Category</option>
                     ${categories.map(c => `
                       <option value="${Number(c.id)}" ${product && Number(product.category_id) === Number(c.id) ? 'selected' : ''}>${escHTML(c.name)}</option>
                     `).join('')}
                   </select>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label>Also Show in Additional Categories <span style="font-weight:400;opacity:0.7;">(optional)</span></label>
+                <div class="extra-cat-chips" id="product-extra-categories">
+                  ${categories.map(c => {
+                    const isChecked = Boolean(
+                      product && Array.isArray(product.category_ids)
+                      && product.category_ids.some(id => Number(id) === Number(c.id))
+                      && Number(product.category_id) !== Number(c.id)
+                    );
+                    return `
+                      <label class="extra-cat-chip">
+                        <input type="checkbox" class="extra-category-cb" value="${Number(c.id)}" ${isChecked ? 'checked' : ''}>
+                        <span>${escHTML(c.name)}</span>
+                      </label>
+                    `;
+                  }).join('')}
                 </div>
               </div>
 
@@ -2970,6 +2999,10 @@ async function saveProduct(e) {
 
   formData.append('name', nameVal);
   formData.append('category_id', catVal);
+  const extraCatIds = Array.from(document.querySelectorAll('#product-extra-categories .extra-category-cb:checked'))
+    .map(cb => Number(cb.value))
+    .filter(n => Number.isInteger(n) && n > 0);
+  formData.append('extra_category_ids', JSON.stringify(extraCatIds));
   formData.append('short_description', document.getElementById('product-short-desc').value.trim());
   formData.append('description', joinBilingualText(
     document.getElementById('product-description-en')?.value,

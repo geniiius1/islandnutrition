@@ -418,7 +418,7 @@ function initNavSearch() {
 
     const matches = searchCatalog.filter(p => {
       const name = (p.name || '').toLowerCase();
-      const cat = (p.category_name || '').toLowerCase();
+      const cat = [p.category_name || '', ...(Array.isArray(p.category_names) ? p.category_names : [])].join(' ').toLowerCase();
       const flv = (p.flavor_name || p.flavor_names || '').toLowerCase();
       const desc = (p.description || '').toLowerCase();
       return name.includes(q) || cat.includes(q) || flv.includes(q) || desc.includes(q);
@@ -832,6 +832,13 @@ async function loadProductsPage() {
       if (searchClearBtn) searchClearBtn.style.display = 'flex';
     }
 
+    function productMatchesCategory(p, catKey) {
+      if (String(p.category_id) === String(catKey) || p.category_slug === catKey) return true;
+      if (Array.isArray(p.category_ids) && p.category_ids.some(id => String(id) === String(catKey))) return true;
+      if (Array.isArray(p.category_slugs) && p.category_slugs.includes(catKey)) return true;
+      return false;
+    }
+
     // Render Category Filter Pills
     if (filtersContainer) {
       const pillsHtml = [
@@ -841,7 +848,7 @@ async function loadProductsPage() {
       ];
 
       categories.forEach(cat => {
-        const catProducts = products.filter(p => p.category_id === cat.id || p.category_slug === cat.slug);
+        const catProducts = products.filter(p => productMatchesCategory(p, cat.id) || productMatchesCategory(p, cat.slug));
         if (catProducts.length > 0) {
           const isActive = (String(activeCategory) === String(cat.id) || activeCategory === cat.slug);
           pillsHtml.push(`
@@ -892,14 +899,15 @@ async function loadProductsPage() {
       let filtered = products;
 
       if (activeCategory !== 'all') {
-        filtered = filtered.filter(p => String(p.category_id) === String(activeCategory) || p.category_slug === activeCategory);
+        filtered = filtered.filter(p => productMatchesCategory(p, activeCategory));
       }
 
       if (searchQuery.length > 0) {
         const q = searchQuery.toLowerCase();
         filtered = filtered.filter(p => {
           const nameMatch = p.name && p.name.toLowerCase().includes(q);
-          const catMatch = p.category_name && p.category_name.toLowerCase().includes(q);
+          const allCatNames = [p.category_name || '', ...(Array.isArray(p.category_names) ? p.category_names : [])].join(' ').toLowerCase();
+          const catMatch = allCatNames.includes(q);
           const descMatch = (p.short_description && p.short_description.toLowerCase().includes(q)) ||
                             (p.description && p.description.toLowerCase().includes(q));
           const flavorMatch = (p.flavor_name && p.flavor_name.toLowerCase().includes(q)) ||

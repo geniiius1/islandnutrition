@@ -516,6 +516,11 @@ const CATEGORIES = [
   }
 ];
 
+// Secondary category memberships for products that belong to multiple categories
+const EXTRA_PRODUCT_CATEGORIES = {
+  'X-SHRED_320x85.txt': ['Performance Enhancer / PWO']
+};
+
 function isSwedishLine(line) {
   return /^(SE\s*:|SVENSKA\b)/i.test(line)
     || /\b(Kosttillskott|Proteinpulver|Ingredienser|Användning|Rekommenderad|kapslar|tabletter|skopor|mjölk|träning|innehåller|sötningsmedel|dagliga|bör inte|Pulver för|bidrar|Näringsvärde|varav)\b/i.test(line);
@@ -975,6 +980,7 @@ function clearCatalog(db) {
   db.exec('DELETE FROM product_images;');
   db.exec('DELETE FROM product_specs;');
   db.exec('DELETE FROM product_flavors;');
+  try { db.exec('DELETE FROM product_categories;'); } catch (e) {}
   db.exec('DELETE FROM products;');
   db.exec('DELETE FROM categories;');
   try {
@@ -1017,6 +1023,8 @@ async function seedInitialData(db) {
 
   let totalProducts = 0;
   let totalImages = 0;
+  const categoryIdByName = new Map();
+  const productIdByFile = new Map();
 
   for (const category of CATEGORIES) {
     console.log(`\n📦 Category: ${category.name}`);
@@ -1025,6 +1033,7 @@ async function seedInitialData(db) {
       VALUES (?, ?, ?, ?, ?)
     `).run(category.name, slugify(category.name), null, category.description, category.sort_order);
     const categoryId = catResult.lastInsertRowid;
+    categoryIdByName.set(category.name, categoryId);
     let categoryImage = null;
 
     category.files.forEach((filename, index) => {
@@ -1043,6 +1052,10 @@ async function seedInitialData(db) {
         category.sort_order + index, FEATURED_FILES.has(filename) ? 1 : 0, FEATURED_FILES.has(filename) ? 1 : 0, 0, null, null
       );
       const productId = prodResult.lastInsertRowid;
+      productIdByFile.set(filename, productId);
+      try {
+        db.prepare('INSERT OR IGNORE INTO product_categories (product_id, category_id) VALUES (?, ?)').run(productId, categoryId);
+      } catch (e) {}
       totalProducts++;
 
       const sourceImageFilename = PRODUCT_IMAGE_MAP[filename];
@@ -1080,6 +1093,19 @@ async function seedInitialData(db) {
 
     if (categoryImage) {
       db.prepare('UPDATE categories SET image = ? WHERE id = ?').run(categoryImage, categoryId);
+    }
+  }
+
+  for (const [filename, extraNames] of Object.entries(EXTRA_PRODUCT_CATEGORIES)) {
+    const pid = productIdByFile.get(filename);
+    if (!pid) continue;
+    for (const cname of extraNames) {
+      const cid = categoryIdByName.get(cname);
+      if (cid) {
+        try {
+          db.prepare('INSERT OR IGNORE INTO product_categories (product_id, category_id) VALUES (?, ?)').run(pid, cid);
+        } catch (e) {}
+      }
     }
   }
 

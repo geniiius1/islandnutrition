@@ -637,6 +637,50 @@ app.put('/api/admin/change-password', requireAuth, (req, res) => {
 // ============================================================
 // CATEGORY ROUTES - PUBLIC
 // ============================================================
+function parseCategoryIdsList(rawVal, primaryCategoryId) {
+  const set = new Set();
+  const primaryNum = Number(primaryCategoryId);
+  if (Number.isInteger(primaryNum) && primaryNum > 0) set.add(primaryNum);
+  if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
+    let arr = [];
+    if (Array.isArray(rawVal)) {
+      arr = rawVal;
+    } else {
+      try {
+        const parsed = JSON.parse(rawVal);
+        arr = Array.isArray(parsed) ? parsed : [parsed];
+      } catch (_) {
+        arr = String(rawVal).split(',');
+      }
+    }
+    for (const item of arr) {
+      const num = Number(item);
+      if (Number.isInteger(num) && num > 0) set.add(num);
+    }
+  }
+  return [...set];
+}
+
+function syncProductCategories(productId, primaryCategoryId, extraCategoryIds) {
+  const catIds = parseCategoryIdsList(extraCategoryIds, primaryCategoryId);
+  db.prepare('DELETE FROM product_categories WHERE product_id = ?').run(productId);
+  const ins = db.prepare('INSERT OR IGNORE INTO product_categories (product_id, category_id) VALUES (?, ?)');
+  catIds.forEach(cid => ins.run(productId, cid));
+}
+
+function attachProductCategories(product) {
+  const rows = db.prepare(`
+    SELECT c.id, c.name, c.slug
+    FROM categories c
+    WHERE c.id = ?
+       OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = ? AND pc.category_id = c.id)
+    ORDER BY (CASE WHEN c.id = ? THEN 0 ELSE 1 END), c.sort_order, c.id
+  `).all(product.category_id, product.id, product.category_id);
+  product.category_ids = rows.map(r => r.id);
+  product.category_slugs = rows.map(r => r.slug);
+  product.category_names = rows.map(r => r.name);
+}
+
 app.get('/api/categories', (req, res) => {
   const cacheKey = 'categories_all';
   const cached = getApiCache(cacheKey);
@@ -647,14 +691,19 @@ app.get('/api/categories', (req, res) => {
       (SELECT pi.image_path FROM products p2
        LEFT JOIN product_images pi ON p2.id = pi.product_id
        WHERE p2.category_id = c.id
+          OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p2.id AND pc.category_id = c.id)
        ORDER BY p2.sort_order ASC, pi.is_primary DESC, pi.sort_order ASC, pi.id ASC LIMIT 1) as preview_image
     FROM categories c
     ORDER BY c.sort_order, c.name
   `).all();
 
-  // Dynamically calculate accurate item count (all flavors + standalone products)
+  // Dynamically calculate accurate item count (all flavors + standalone products, including multi-category links)
   for (const cat of categories) {
-    const prods = db.prepare('SELECT id FROM products WHERE category_id = ?').all(cat.id);
+    const prods = db.prepare(`
+      SELECT DISTINCT p.id FROM products p
+      LEFT JOIN product_categories pc ON pc.product_id = p.id
+      WHERE p.category_id = ? OR pc.category_id = ?
+    `).all(cat.id, cat.id);
     let count = 0;
     for (const p of prods) {
       const flvCount = db.prepare('SELECT COUNT(*) as cnt FROM product_flavors WHERE product_id = ?').get(p.id).cnt;
@@ -690,8 +739,9 @@ app.get('/api/categories/:idOrSlug', (req, res) => {
        WHERE pf.product_id = p.id) as flavor_list
     FROM products p
     WHERE p.category_id = ?
+       OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id = ?)
     ORDER BY p.sort_order, p.name
-  `).all(category.id);
+  `).all(category.id, category.id);
 
   const consolidatedProducts = [];
   for (const product of products) {
@@ -832,14 +882,18 @@ app.get('/api/products', (req, res) => {
   `;
   const params = [];
 
-  if (category_id) { query += ' AND p.category_id = ?'; params.push(category_id); }
+  if (category_id) {
+    query += ' AND (p.category_id = ? OR EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = p.id AND pc.category_id = ?))';
+    params.push(category_id, category_id);
+  }
   if (featured === 'true') { query += ' AND (p.is_featured = 1 OR p.is_new = 1 OR UPPER(COALESCE(p.badge_text, "")) = "NEW")'; }
   if (hero === 'true') { query += ' AND p.is_hero = 1'; }
   if (search) {
     const likeTerm = `%${search}%`;
     query += ` AND (p.name LIKE ? OR p.description LIKE ? OR p.short_description LIKE ? OR c.name LIKE ?
+      OR EXISTS (SELECT 1 FROM product_categories pc JOIN categories c2 ON c2.id = pc.category_id WHERE pc.product_id = p.id AND c2.name LIKE ?)
       OR EXISTS (SELECT 1 FROM product_flavors pf WHERE pf.product_id = p.id AND pf.flavor_name LIKE ?))`;
-    params.push(likeTerm, likeTerm, likeTerm, likeTerm, likeTerm);
+    params.push(likeTerm, likeTerm, likeTerm, likeTerm, likeTerm, likeTerm);
   }
 
   if (hero === 'true') {
@@ -853,6 +907,7 @@ app.get('/api/products', (req, res) => {
 
   const products = db.prepare(query).all(...params);
   for (const p of products) {
+    attachProductCategories(p);
     p.images = db.prepare('SELECT id, image_path, is_primary, sort_order, display_scale FROM product_images WHERE product_id = ? ORDER BY sort_order, id').all(p.id);
     p.flavors = db.prepare('SELECT id, flavor_name, color_code FROM product_flavors WHERE product_id = ? ORDER BY rowid').all(p.id);
     p.flavors.forEach((f, idx) => {
@@ -897,6 +952,8 @@ app.get('/api/products/:idOrSlug', (req, res) => {
   `).get(param, param);
 
   if (!product) return res.status(404).json({ error: 'Product not found' });
+
+  attachProductCategories(product);
 
   product.images = db.prepare(
     'SELECT * FROM product_images WHERE product_id = ? ORDER BY sort_order, id'
@@ -954,7 +1011,7 @@ app.get('/api/products/:idOrSlug', (req, res) => {
 app.post('/api/admin/products', requireAuth, upload.array('images', 15), async (req, res) => {
   try {
     const {
-      name, category_id, description, short_description,
+      name, category_id, extra_category_ids, category_ids, description, short_description,
       weight, servings, ingredients, usage_instructions,
       sort_order, is_featured, is_hero, is_new, badge_text, badge_color,
       specs, nutrition_facts, flavors, primary_index, image_scales
@@ -1012,6 +1069,7 @@ app.post('/api/admin/products', requireAuth, upload.array('images', 15), async (
       );
 
       const productId = result.lastInsertRowid;
+      syncProductCategories(productId, category_id, extra_category_ids !== undefined ? extra_category_ids : category_ids);
 
       if (savedNewPaths.length > 0) {
         const effectivePrimary = primaryIdx < savedNewPaths.length ? primaryIdx : 0;
@@ -1064,11 +1122,11 @@ app.post('/api/admin/products', requireAuth, upload.array('images', 15), async (
 app.put('/api/admin/products/:id', requireAuth, upload.array('images', 15), async (req, res) => {
   try {
     const productId = req.params.id;
-    const existingProd = db.prepare('SELECT id, slug FROM products WHERE id = ?').get(productId);
+    const existingProd = db.prepare('SELECT id, slug, category_id FROM products WHERE id = ?').get(productId);
     if (!existingProd) return res.status(404).json({ error: 'Product not found' });
 
     const {
-      name, category_id, description, short_description,
+      name, category_id, extra_category_ids, category_ids, description, short_description,
       weight, servings, ingredients, usage_instructions,
       sort_order, is_featured, is_hero, is_new, badge_text, badge_color,
       specs, nutrition_facts, flavors, keep_images, image_order, primary_index
@@ -1109,6 +1167,15 @@ app.put('/api/admin/products/:id', requireAuth, upload.array('images', 15), asyn
         cleanBadgeColor,
         productId
       );
+
+      if (extra_category_ids !== undefined || category_ids !== undefined) {
+        syncProductCategories(productId, category_id, extra_category_ids !== undefined ? extra_category_ids : category_ids);
+      } else {
+        if (Number(existingProd.category_id) !== Number(category_id)) {
+          db.prepare('DELETE FROM product_categories WHERE product_id = ? AND category_id = ?').run(productId, existingProd.category_id);
+        }
+        db.prepare('INSERT OR IGNORE INTO product_categories (product_id, category_id) VALUES (?, ?)').run(productId, category_id);
+      }
 
       // Handle image updates + unified reordering
       if (image_order !== undefined || keep_images !== undefined || savedNewPaths.length > 0) {
@@ -1377,6 +1444,9 @@ app.post('/api/admin/products/:id/duplicate', requireAuth, (req, res) => {
       );
       const newId = result.lastInsertRowid;
 
+      const sourceCatIds = db.prepare('SELECT category_id FROM product_categories WHERE product_id = ?').all(source.id).map(r => r.category_id);
+      syncProductCategories(newId, source.category_id, sourceCatIds);
+
       const insImg = db.prepare('INSERT INTO product_images (product_id, image_path, is_primary, sort_order, display_scale) VALUES (?, ?, ?, ?, ?)');
       clonedImages.forEach((img, idx) => {
         insImg.run(newId, img.image_path, img.is_primary ? 1 : 0, idx, parseImageScale(img.display_scale));
@@ -1639,6 +1709,14 @@ async function startServer() {
       FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS product_categories (
+      product_id INTEGER NOT NULL,
+      category_id INTEGER NOT NULL,
+      PRIMARY KEY (product_id, category_id),
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE,
+      FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS admin_users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT UNIQUE NOT NULL,
@@ -1683,9 +1761,14 @@ async function startServer() {
     CREATE INDEX IF NOT EXISTS idx_product_flavors_product ON product_flavors(product_id);
     CREATE INDEX IF NOT EXISTS idx_product_images_product ON product_images(product_id);
     CREATE INDEX IF NOT EXISTS idx_product_specs_product ON product_specs(product_id);
+    CREATE INDEX IF NOT EXISTS idx_product_categories_cat ON product_categories(category_id);
     CREATE INDEX IF NOT EXISTS idx_inquiries_status ON inquiries(status);
     CREATE INDEX IF NOT EXISTS idx_inquiries_created ON inquiries(created_at);
   `);
+
+  try {
+    db.exec('INSERT OR IGNORE INTO product_categories (product_id, category_id) SELECT id, category_id FROM products WHERE category_id IS NOT NULL;');
+  } catch (e) {}
 
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_products_hero ON products(is_hero)'); } catch (e) {}
 

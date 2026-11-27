@@ -121,8 +121,13 @@ async function run() {
   );
   assert(
     pwoCat && pwoCat.name === 'Performance Enhancer / PWO'
-      && JSON.stringify(pwoSlugs) === JSON.stringify(['pwo-x7-tropical', 'pwo-x7-watermelon', 'testo-power']),
-    `Performance Enhancer / PWO category has PWO X7 (x2) and TESTO POWER (got ${pwoSlugs.join(', ')})`
+      && JSON.stringify(pwoSlugs) === JSON.stringify(['pwo-x7-tropical', 'pwo-x7-watermelon', 'testo-power', 'x-shred']),
+    `Performance Enhancer / PWO category has PWO X7 (x2), X-SHRED, and TESTO POWER (got ${pwoSlugs.join(', ')})`
+  );
+  const pwoQueryRes = await request(`/api/products?category_id=${pwoCat.id}`);
+  assert(
+    pwoQueryRes.status === 200 && pwoQueryRes.json.length === 4 && pwoQueryRes.json.some(p => p.slug === 'x-shred'),
+    `GET /api/products?category_id=${pwoCat.id} returns all 4 Performance Enhancer / PWO products including X-SHRED`
   );
   assert(
     gainerCat && gainerCat.name === 'Gainer' && (gainerCat.products || []).length === 3,
@@ -156,6 +161,10 @@ async function run() {
   const xshred = (await request('/api/products/x-shred')).json;
   assert(xshred && xshred.specs.length === 10, `X-Shred imports all 10 active ingredients including vitamins/minerals (got ${xshred?.specs?.length})`);
   assert(xshred && xshred.flavors[0] && xshred.flavors[0].flavor_name === 'Ice Tea Lime', 'X-Shred flavor matches printed label (Ice Tea Lime)');
+  assert(
+    Array.isArray(xshred?.category_slugs) && xshred.category_slugs.includes('fat-burner') && xshred.category_slugs.includes('performance-enhancer-pwo'),
+    'X-SHRED belongs to both Fat Burner and Performance Enhancer / PWO without duplicating catalog count'
+  );
   assert(caramel && caramel.flavors[0].flavor_name === 'Salted Caramel' && caramel.id !== choco.id, 'Salted Caramel is a separate product');
   assert(vanilla && vanilla.flavors[0].flavor_name === 'Vanilla Swirl' && vanilla.id !== choco.id, 'Vanilla Swirl is a separate product');
   assert(!serverJsHasSharp(), 'Server no longer compresses or re-encodes uploaded photos');
