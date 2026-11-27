@@ -12,6 +12,15 @@ let removeCategoryImage = false;
 let allInquiries = [];
 let currentInquiryFilter = 'all';
 let adminToastTimer = null;
+let productFormDirty = false;
+let activeProductEditorTab = 'basics';
+let activePreviewMode = 'card';
+let pendingProductCategoryFilter = '';
+let pendingProductEditorId = null;
+let pendingProductEditorTab = 'basics';
+let pendingOpenNewProduct = false;
+let pendingOpenNewCategory = false;
+let _confirmResolver = null;
 
 // ===== HELPER: Check if currently on the login page =====
 function isLoginPage() {
@@ -96,12 +105,146 @@ function initGlobalAdminListeners() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      const confirmModal = document.getElementById('admin-confirm-modal');
+      if (confirmModal && confirmModal.classList.contains('open')) {
+        resolveAdminConfirm(false);
+        return;
+      }
       const catModal = document.getElementById('category-modal');
       if (catModal && catModal.classList.contains('open')) {
         closeCategoryModal();
       }
     }
+
+    // Ctrl+S / Cmd+S quick save for open Product or Settings form
+    if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 's') {
+      const prodForm = document.getElementById('product-form');
+      if (prodForm && prodForm.offsetParent !== null) {
+        e.preventDefault();
+        prodForm.requestSubmit();
+        return;
+      }
+      const settingsForm = document.getElementById('settings-form');
+      if (settingsForm && settingsForm.offsetParent !== null) {
+        e.preventDefault();
+        settingsForm.requestSubmit();
+      }
+    }
   });
+
+  // Wire reusable Confirmation Modal once
+  const modal = document.getElementById('admin-confirm-modal');
+  if (modal) {
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) resolveAdminConfirm(false);
+    });
+    document.getElementById('admin-confirm-close')?.addEventListener('click', () => resolveAdminConfirm(false));
+    document.getElementById('admin-confirm-cancel')?.addEventListener('click', () => resolveAdminConfirm(false));
+    document.getElementById('admin-confirm-ok')?.addEventListener('click', () => resolveAdminConfirm(true));
+  }
+}
+
+function adminConfirm({ title = 'Confirm Action', message = 'Are you sure?', confirmText = 'Confirm', danger = false } = {}) {
+  const modal = document.getElementById('admin-confirm-modal');
+  if (!modal) return Promise.resolve(window.confirm(message));
+
+  document.getElementById('admin-confirm-title').textContent = title;
+  document.getElementById('admin-confirm-message').textContent = message;
+  const okBtn = document.getElementById('admin-confirm-ok');
+  okBtn.textContent = confirmText;
+  okBtn.className = danger ? 'btn-admin btn-admin-danger-solid' : 'btn-admin btn-admin-primary';
+
+  modal.classList.add('open');
+  modal.setAttribute('aria-hidden', 'false');
+  requestAnimationFrame(() => okBtn.focus());
+
+  return new Promise(resolve => {
+    _confirmResolver = resolve;
+  });
+}
+
+function resolveAdminConfirm(result) {
+  const modal = document.getElementById('admin-confirm-modal');
+  if (modal) {
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+  if (_confirmResolver) {
+    const fn = _confirmResolver;
+    _confirmResolver = null;
+    fn(Boolean(result));
+  }
+}
+
+function togglePasswordField(inputId, btn) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  const showing = input.type === 'text';
+  input.type = showing ? 'password' : 'text';
+  if (btn) {
+    btn.innerHTML = showing
+      ? '<i class="fa-regular fa-eye"></i>'
+      : '<i class="fa-regular fa-eye-slash"></i>';
+    btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+    btn.title = showing ? 'Show password' : 'Hide password';
+  }
+}
+
+function splitBilingualText(raw) {
+  const text = String(raw || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return { en: '', sv: '' };
+  const parts = text.split(/\nSvenska\n/);
+  return {
+    en: (parts[0] || '').trim(),
+    sv: parts.slice(1).join('\nSvenska\n').trim()
+  };
+}
+
+function joinBilingualText(en, sv) {
+  const e = String(en || '').trim();
+  const s = String(sv || '').trim();
+  if (e && s) return `${e}\n\nSvenska\n${s}`;
+  return e || s;
+}
+
+async function copyToClipboard(text, label = 'Copied') {
+  try {
+    await navigator.clipboard.writeText(text);
+    showAdminToast(`${label}: ${text}`, 'success');
+  } catch (_) {
+    showAdminToast('Could not copy automatically', 'error');
+  }
+}
+
+function markProductFormDirty(isDirty = true) {
+  productFormDirty = isDirty;
+  const badge = document.getElementById('studio-dirty-badge');
+  if (badge) badge.hidden = !isDirty;
+}
+
+function quickAddProductFromHeader() {
+  if (currentPage === 'products' && document.getElementById('product-form-container')) {
+    showProductForm(null, 'basics');
+    return;
+  }
+  pendingOpenNewProduct = true;
+  navigateTo('products');
+}
+
+function quickAddCategoryFromDashboard() {
+  pendingOpenNewCategory = true;
+  navigateTo('categories');
+}
+
+function quickEditProductFromDashboard(id, tab = 'basics') {
+  pendingProductEditorId = id;
+  pendingProductEditorTab = tab;
+  navigateTo('products');
+}
+
+function openProductsForCategory(catId) {
+  pendingProductCategoryFilter = String(catId || '');
+  navigateTo('products');
 }
 
 // ===== AUTH =====
@@ -220,8 +363,20 @@ function initSidebar() {
 }
 
 // ===== NAVIGATION =====
-function navigateTo(page, updateHash = true) {
+async function navigateTo(page, updateHash = true) {
   if (!VALID_ADMIN_PAGES.includes(page)) page = 'dashboard';
+
+  if (productFormDirty && page !== currentPage) {
+    const leave = await adminConfirm({
+      title: 'Unsaved Changes',
+      message: 'You have unsaved edits in the product editor. Leave without saving?',
+      confirmText: 'Leave Anyway',
+      danger: true
+    });
+    if (!leave) return;
+    productFormDirty = false;
+  }
+
   currentPage = page;
 
   if (updateHash && window.location.hash !== `#${page}`) {
@@ -273,55 +428,97 @@ async function loadDashboard(container) {
       updateInquiriesBadge(stats.unreadInquiries);
     }
 
+    const totalProds = Number(stats.products) || 0;
+    const nfReady = Number(stats.nutritionReadyCount) || 0;
+    const unreadCount = Number(stats.unreadInquiries) || 0;
+
     container.innerHTML = `
-      <p class="page-lead">Pick what you want to do. Products and messages are the two things you will use most.</p>
-      <div class="quick-grid">
-        <button type="button" class="quick-card" onclick="navigateTo('products')">
-          <span class="quick-card-icon"><i class="fa-solid fa-boxes-stacked"></i></span>
-          <span class="quick-card-copy">
-            <strong>Products</strong>
-            <span>${Number(stats.products) || 0} in the catalog. Add one, or change where it shows on the homepage.</span>
-          </span>
-          <i class="fa-solid fa-chevron-right quick-card-go"></i>
+      <div class="dash-welcome-bar">
+        <div>
+          <h2 class="dash-welcome-title">Catalog Control Center</h2>
+          <p class="dash-welcome-sub">Manage products, build Nutrition Facts tables, and respond to customer inquiries in seconds.</p>
+        </div>
+        <div class="dash-welcome-actions">
+          <button type="button" class="btn-admin btn-admin-primary" onclick="quickAddProductFromHeader()">
+            <i class="fa-solid fa-plus"></i> New Product
+          </button>
+          <button type="button" class="btn-admin btn-admin-secondary" onclick="quickAddCategoryFromDashboard()">
+            <i class="fa-solid fa-folder-plus"></i> New Category
+          </button>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <button type="button" class="kpi-card" onclick="navigateTo('products')">
+          <div class="kpi-top">
+            <span class="kpi-label">Catalog Products</span>
+            <span class="kpi-icon"><i class="fa-solid fa-boxes-stacked"></i></span>
+          </div>
+          <div class="kpi-value">${totalProds}</div>
+          <div class="kpi-foot"><span class="kpi-pill kpi-pill--bronze"><i class="fa-solid fa-table-cells"></i> ${nfReady}/${totalProds} Nutrition Labels</span></div>
         </button>
-        <button type="button" class="quick-card" onclick="navigateTo('inquiries')">
-          <span class="quick-card-icon"><i class="fa-solid fa-envelope"></i></span>
-          <span class="quick-card-copy">
-            <strong>Messages</strong>
-            <span>${stats.unreadInquiries > 0 ? `${Number(stats.unreadInquiries)} new message${Number(stats.unreadInquiries) === 1 ? '' : 's'} waiting.` : 'No new messages.'}</span>
-          </span>
-          ${stats.unreadInquiries > 0 ? `<span class="inquiry-status-pill unread">${Number(stats.unreadInquiries)} new</span>` : '<i class="fa-solid fa-chevron-right quick-card-go"></i>'}
+
+        <button type="button" class="kpi-card" onclick="navigateTo('products')">
+          <div class="kpi-top">
+            <span class="kpi-label">Homepage Showcase</span>
+            <span class="kpi-icon"><i class="fa-solid fa-star"></i></span>
+          </div>
+          <div class="kpi-value">${Number(stats.heroCount) || 0} <span class="kpi-unit">Hero</span></div>
+          <div class="kpi-foot"><span class="kpi-pill">${Number(stats.featuredCount) || 0} Featured on carousel</span></div>
         </button>
-        <button type="button" class="quick-card" onclick="navigateTo('categories')">
-          <span class="quick-card-icon"><i class="fa-solid fa-folder-open"></i></span>
-          <span class="quick-card-copy">
-            <strong>Categories</strong>
-            <span>${Number(stats.categories) || 0} groups, such as Whey Protein or Creatine.</span>
-          </span>
-          <i class="fa-solid fa-chevron-right quick-card-go"></i>
+
+        <button type="button" class="kpi-card" onclick="navigateTo('categories')">
+          <div class="kpi-top">
+            <span class="kpi-label">Categories</span>
+            <span class="kpi-icon"><i class="fa-solid fa-folder-open"></i></span>
+          </div>
+          <div class="kpi-value">${Number(stats.categories) || 0}</div>
+          <div class="kpi-foot"><span class="kpi-pill">Organize storefront navigation</span></div>
+        </button>
+
+        <button type="button" class="kpi-card ${unreadCount > 0 ? 'kpi-card--alert' : ''}" onclick="navigateTo('inquiries')">
+          <div class="kpi-top">
+            <span class="kpi-label">Customer Messages</span>
+            <span class="kpi-icon"><i class="fa-solid fa-envelope"></i></span>
+          </div>
+          <div class="kpi-value">${unreadCount > 0 ? unreadCount : Number(stats.inquiries) || 0}</div>
+          <div class="kpi-foot">
+            ${unreadCount > 0
+              ? `<span class="kpi-pill kpi-pill--emerald">${unreadCount} unread waiting</span>`
+              : `<span class="kpi-pill">All caught up · ${Number(stats.inquiries) || 0} total</span>`}
+          </div>
         </button>
       </div>
 
       <div class="dashboard-split-grid">
-        <!-- Recent Products -->
+        <!-- Recent Products (Clickable -> Edit straight away!) -->
         <div class="admin-card">
           <div class="admin-card-header">
-            <h3 class="admin-card-title"><i class="fa-solid fa-boxes-stacked" style="margin-right:8px; font-size:0.95rem; color:#a1a1aa;"></i> Recent Products</h3>
-            <button type="button" class="btn-admin btn-admin-primary" onclick="navigateTo('products')">View All</button>
+            <div>
+              <h3 class="admin-card-title"><i class="fa-solid fa-boxes-stacked" style="margin-right:8px; font-size:0.9rem; color:var(--admin-text-muted);"></i> Quick Edit Products</h3>
+              <p class="card-lead">Click any product to jump straight into its editor.</p>
+            </div>
+            <button type="button" class="btn-admin btn-admin-secondary" onclick="navigateTo('products')">View All</button>
           </div>
           ${stats.recentProducts && stats.recentProducts.length > 0 ? `
-            <ul class="activity-list">
+            <ul class="activity-list dash-product-list">
               ${stats.recentProducts.map(p => `
-                <li class="activity-item">
-                  <span class="activity-dot"></span>
-                  <span class="activity-text"><strong>${escHTML(p.name)}</strong> added to ${escHTML(p.category_name || 'Showroom')}</span>
-                  <span class="activity-time">${formatDate(p.created_at)}</span>
+                <li class="activity-item dash-product-row" onclick="quickEditProductFromDashboard(${Number(p.id)})">
+                  ${p.primary_image
+                    ? `<img class="dash-prod-thumb" src="${escHTML(p.primary_image)}" alt="${escHTML(p.name)}" loading="lazy">`
+                    : `<span class="dash-prod-thumb dash-prod-thumb--empty"><i class="fa-solid fa-box"></i></span>`
+                  }
+                  <div class="activity-text">
+                    <strong>${escHTML(p.name)}</strong>
+                    <div class="dash-prod-meta">${escHTML(p.category_name || 'Showroom')}${p.weight ? ` · ${escHTML(p.weight)}` : ''}${p.servings ? ` · ${escHTML(p.servings)} srv` : ''}</div>
+                  </div>
+                  <span class="dash-row-action">Edit <i class="fa-solid fa-chevron-right"></i></span>
                 </li>
               `).join('')}
             </ul>
           ` : `
             <div style="padding: 40px; text-align: center; color: var(--admin-text-muted);">
-              <p>No products yet. Start by adding categories and products!</p>
+              <p>No products yet. Click "New Product" above to add your first supplement.</p>
             </div>
           `}
         </div>
@@ -329,11 +526,14 @@ async function loadDashboard(container) {
         <!-- Recent Inquiries -->
         <div class="admin-card">
           <div class="admin-card-header">
-            <div style="display:flex; align-items:center; gap:8px;">
-              <h3 class="admin-card-title"><i class="fa-solid fa-inbox" style="margin-right:8px; font-size:0.95rem; color:#10b981;"></i> Latest messages</h3>
-              ${stats.unreadInquiries > 0 ? `<span class="inquiry-status-pill unread" style="font-size:0.7rem; padding:2px 8px;">${Number(stats.unreadInquiries)} Unread</span>` : ''}
+            <div>
+              <div style="display:flex; align-items:center; gap:8px;">
+                <h3 class="admin-card-title"><i class="fa-solid fa-inbox" style="margin-right:8px; font-size:0.9rem; color:#10b981;"></i> Latest Messages</h3>
+                ${unreadCount > 0 ? `<span class="inquiry-status-pill unread" style="font-size:0.7rem; padding:2px 8px;">${unreadCount} Unread</span>` : ''}
+              </div>
+              <p class="card-lead">Wholesale and product questions from the storefront.</p>
             </div>
-            <button type="button" class="btn-admin btn-admin-primary" onclick="navigateTo('inquiries')">Open messages</button>
+            <button type="button" class="btn-admin btn-admin-secondary" onclick="navigateTo('inquiries')">Open Inbox</button>
           </div>
           ${stats.recentInquiries && stats.recentInquiries.length > 0 ? `
             <ul class="activity-list">
@@ -395,7 +595,11 @@ async function loadCategoriesPage(container) {
                       }
                     </td>
                     <td><strong>${escHTML(cat.name)}</strong></td>
-                    <td><span class="admin-count-pill">${Number(cat.product_count) || 0}</span></td>
+                    <td>
+                      <button type="button" class="admin-count-pill admin-count-pill--link" onclick="openProductsForCategory(${Number(cat.id)})" title="View products in ${escHTML(cat.name)}">
+                        ${Number(cat.product_count) || 0} products <i class="fa-solid fa-arrow-right"></i>
+                      </button>
+                    </td>
                     <td>${Number(cat.sort_order) || 0}</td>
                     <td style="text-align:right;">
                       <div class="table-actions" style="justify-content:flex-end;">
@@ -470,6 +674,10 @@ async function loadCategoriesPage(container) {
     }
 
     setupCategoryImageUpload('category-image', 'category-image-upload', 'category-image-preview');
+    if (pendingOpenNewCategory) {
+      pendingOpenNewCategory = false;
+      showCategoryModal();
+    }
   } catch (err) {
     container.innerHTML = '<p>Failed to load categories</p>';
   }
@@ -576,7 +784,13 @@ async function saveCategory(e) {
 async function deleteCategory(id) {
   const cat = categories.find(c => Number(c.id) === Number(id));
   const name = cat ? cat.name : `#${id}`;
-  if (!confirm(`Are you sure you want to delete "${name}"? This will also delete all products in this category.`)) return;
+  const confirmed = await adminConfirm({
+    title: 'Delete Category',
+    message: `Delete "${name}" and all products inside it? This cannot be undone.`,
+    confirmText: 'Delete Category',
+    danger: true
+  });
+  if (!confirmed) return;
 
   try {
     await fetchMutate(`/api/admin/categories/${id}`, { method: 'DELETE' });
@@ -599,22 +813,20 @@ async function loadProductsPage(container) {
     categories = catList || [];
 
     container.innerHTML = `
-      <div class="admin-card" style="margin-bottom: 24px;">
+      <div class="admin-card" id="products-list-card" style="margin-bottom: 24px;">
         <div class="admin-card-header">
-          <div style="display:flex; align-items:center; gap:12px;">
-            <div>
-              <h3 class="admin-card-title">Products <span class="admin-count-pill" id="admin-product-count-badge">${products.length}</span></h3>
-              <p class="card-lead">Search for a product, then press Edit. Featured and Hero decide where it appears on the homepage.</p>
-            </div>
+          <div>
+            <h3 class="admin-card-title">Products <span class="admin-count-pill" id="admin-product-count-badge">${products.length}</span></h3>
+            <p class="card-lead">Click Hero or Featured pills to toggle homepage visibility instantly, click a label badge to edit tables, or duplicate any product.</p>
           </div>
-          <button type="button" class="btn-admin btn-admin-primary" onclick="showProductForm()"><i class="fa-solid fa-plus" style="margin-right:6px;"></i> Add product</button>
+          <button type="button" class="btn-admin btn-admin-primary" onclick="showProductForm(null, 'basics')"><i class="fa-solid fa-plus" style="margin-right:6px;"></i> Add Product</button>
         </div>
 
-        <!-- Filter & Search Toolbar -->
+        <!-- Filter, Search & Sort Toolbar -->
         <div class="admin-filter-bar">
           <div class="admin-search-wrap">
             <i class="fa-solid fa-magnifying-glass"></i>
-            <input type="text" id="admin-product-search" class="admin-search-input" placeholder="Search by name or flavor" oninput="filterAdminProducts()">
+            <input type="text" id="admin-product-search" class="admin-search-input" placeholder="Search by product name, flavor, or size..." oninput="filterAdminProducts()">
           </div>
 
           <div class="admin-filter-controls">
@@ -626,10 +838,18 @@ async function loadProductsPage(container) {
             </select>
 
             <select id="admin-status-filter" class="admin-filter-select" onchange="filterAdminProducts()">
-              <option value="">Everywhere</option>
-              <option value="featured">Featured section</option>
-              <option value="hero">Homepage hero</option>
-              <option value="badge">Has a corner badge</option>
+              <option value="">All Statuses</option>
+              <option value="hero">Hero Slider</option>
+              <option value="featured">Featured Row</option>
+              <option value="badge">Has Corner Badge</option>
+              <option value="no-nf">Missing Nutrition Table</option>
+            </select>
+
+            <select id="admin-sort-filter" class="admin-filter-select" onchange="sortAndRenderAdminProducts()">
+              <option value="default">Sort: Storefront Order</option>
+              <option value="name-asc">Sort: Name (A–Z)</option>
+              <option value="newest">Sort: Newest First</option>
+              <option value="category">Sort: Category</option>
             </select>
 
             <button type="button" class="btn-admin btn-admin-secondary btn-clear-filters" id="btn-clear-filters" onclick="clearProductFilters()" style="display:none; padding:8px 12px; font-size:0.8rem;">
@@ -650,7 +870,8 @@ async function loadProductsPage(container) {
                   <th style="width:72px;">Photo</th>
                   <th>Product</th>
                   <th>Category</th>
-                  <th>On the homepage</th>
+                  <th>Nutrition Label</th>
+                  <th>Homepage (1-Click)</th>
                   <th style="text-align:right;">Actions</th>
                 </tr>
               </thead>
@@ -675,6 +896,24 @@ async function loadProductsPage(container) {
 
       <div id="product-form-container" style="display:none;"></div>
     `;
+
+    // Apply deep-link actions from Dashboard / Categories / Header
+    if (pendingProductCategoryFilter) {
+      const catSel = document.getElementById('admin-category-filter');
+      if (catSel) catSel.value = pendingProductCategoryFilter;
+      pendingProductCategoryFilter = '';
+      filterAdminProducts();
+    }
+    if (pendingOpenNewProduct) {
+      pendingOpenNewProduct = false;
+      showProductForm(null, 'basics');
+    } else if (pendingProductEditorId) {
+      const targetId = pendingProductEditorId;
+      const targetTab = pendingProductEditorTab || 'basics';
+      pendingProductEditorId = null;
+      pendingProductEditorTab = 'basics';
+      showProductForm(targetId, targetTab);
+    }
   } catch (err) {
     container.innerHTML = '<p>Failed to load products</p>';
   }
@@ -682,21 +921,29 @@ async function loadProductsPage(container) {
 
 function renderProductRows(list) {
   return list.map(p => {
-    const safeBadgeColor = sanitizeHexColor(p.badge_color, '#10b981');
     const searchBlob = `${p.name || ''} ${p.category_name || ''} ${p.flavor_names || ''} ${p.weight || ''} ${p.servings || ''}`.toLowerCase();
+    const nfSum = p.nutrition_summary || { tables: 0, rows: 0, style: '' };
+    const hasNf = nfSum.tables > 0;
 
     return `
-      <tr class="admin-product-row" data-id="${Number(p.id)}" data-category-id="${p.category_id || ''}" data-featured="${p.is_featured ? '1' : '0'}" data-hero="${p.is_hero ? '1' : '0'}" data-badge="${p.is_new || p.badge_text ? '1' : '0'}" data-flavor-count="${Number(p.flavor_count) || 0}" data-search="${escHTML(searchBlob)}">
+      <tr class="admin-product-row"
+          data-id="${Number(p.id)}"
+          data-category-id="${p.category_id || ''}"
+          data-featured="${p.is_featured ? '1' : '0'}"
+          data-hero="${p.is_hero ? '1' : '0'}"
+          data-badge="${p.is_new || p.badge_text ? '1' : '0'}"
+          data-has-nf="${hasNf ? '1' : '0'}"
+          data-search="${escHTML(searchBlob)}">
         <td>
           ${p.primary_image
             ? `<img class="table-image" src="${escHTML(p.primary_image)}" alt="${escHTML(p.name)}" loading="lazy">`
-            : '<div class="table-image" style="display:flex;align-items:center;justify-content:center;font-size:1.2rem;color:var(--admin-text-muted);"><i class="fa-solid fa-box"></i></div>'
+            : '<div class="table-image table-image--empty"><i class="fa-solid fa-box"></i></div>'
           }
         </td>
         <td>
-          <div class="product-cell-name">${escHTML(p.name)}</div>
+          <div class="product-cell-name product-cell-link" onclick="showProductForm(${Number(p.id)}, 'basics')">${escHTML(p.name)}</div>
           <div class="product-cell-meta">
-            ${p.flavor_names ? escHTML(p.flavor_names) : 'No flavor'}
+            ${p.flavor_names ? escHTML(p.flavor_names) : 'Unflavoured'}
             ${p.weight ? ` · ${escHTML(p.weight)}` : ''}
             ${p.servings ? ` · ${escHTML(String(p.servings).toLowerCase().includes('serving') ? p.servings : p.servings + ' servings')}` : ''}
           </div>
@@ -705,19 +952,30 @@ function renderProductRows(list) {
           <span class="admin-category-tag">${escHTML(p.category_name || 'None')}</span>
         </td>
         <td>
-          <div class="place-pills">
-            ${p.is_hero ? '<span class="place-pill place-hero">Hero slider</span>' : ''}
-            ${p.is_featured ? '<span class="place-pill place-featured">Featured</span>' : ''}
-            ${p.is_new || p.badge_text ? `<span class="place-pill" style="border-color:${safeBadgeColor}55;">${escHTML(p.badge_text || 'NEW')}</span>` : ''}
-            ${!p.is_new && !p.badge_text && !p.is_featured && !p.is_hero ? '<span class="place-pill place-none">Catalog only</span>' : ''}
+          <button type="button" class="nf-status-pill ${hasNf ? 'is-ready' : 'is-empty'}" onclick="showProductForm(${Number(p.id)}, 'nutrition')" title="Edit Nutrition Facts tables">
+            <i class="fa-solid ${hasNf ? 'fa-table-cells' : 'fa-plus'}"></i>
+            ${hasNf ? `${nfSum.tables} Table${nfSum.tables > 1 ? 's' : ''} · ${nfSum.rows} row${nfSum.rows === 1 ? '' : 's'}` : 'Add Table'}
+          </button>
+        </td>
+        <td>
+          <div class="quick-toggle-group">
+            <button type="button" class="quick-toggle-pill ${p.is_hero ? 'active-hero' : ''}" onclick="quickToggleProductFlag(${Number(p.id)}, 'is_hero', this)" title="Toggle Homepage Hero Slider">
+              <span class="qt-dot"></span> Hero
+            </button>
+            <button type="button" class="quick-toggle-pill ${p.is_featured ? 'active-featured' : ''}" onclick="quickToggleProductFlag(${Number(p.id)}, 'is_featured', this)" title="Toggle Featured Carousel">
+              <span class="qt-dot"></span> Featured
+            </button>
           </div>
         </td>
         <td style="text-align:right;">
           <div class="table-actions" style="justify-content:flex-end;">
-            <a href="/product.html?id=${Number(p.id)}" target="_blank" rel="noopener noreferrer" class="btn-table btn-table-view" title="Open this product on the website">
+            <a href="/product.html?id=${Number(p.id)}" target="_blank" rel="noopener noreferrer" class="btn-table btn-table-view" title="Open on live website">
               <i class="fa-solid fa-arrow-up-right-from-square"></i>
             </a>
-            <button type="button" class="btn-table btn-table-edit" onclick="showProductForm(${Number(p.id)})">
+            <button type="button" class="btn-table btn-table-view" onclick="duplicateProduct(${Number(p.id)})" title="Duplicate product (clones tables, flavor & photo)">
+              <i class="fa-regular fa-copy"></i>
+            </button>
+            <button type="button" class="btn-table btn-table-edit" onclick="showProductForm(${Number(p.id)}, 'basics')">
               <i class="fa-solid fa-pen-to-square"></i> Edit
             </button>
             <button type="button" class="btn-table btn-table-delete" onclick="deleteProduct(${Number(p.id)})" title="Delete Product">
@@ -728,6 +986,70 @@ function renderProductRows(list) {
       </tr>
     `;
   }).join('');
+}
+
+async function quickToggleProductFlag(id, field, btn) {
+  const prod = products.find(p => Number(p.id) === Number(id));
+  if (!prod) return;
+  const nextVal = prod[field] ? 0 : 1;
+  btn.disabled = true;
+  try {
+    await fetchMutate(`/api/admin/products/${id}/quick`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ [field]: nextVal })
+    });
+    prod[field] = nextVal;
+    const row = btn.closest('.admin-product-row');
+    if (field === 'is_hero') {
+      btn.classList.toggle('active-hero', Boolean(nextVal));
+      if (row) row.dataset.hero = nextVal ? '1' : '0';
+    } else if (field === 'is_featured') {
+      btn.classList.toggle('active-featured', Boolean(nextVal));
+      if (row) row.dataset.featured = nextVal ? '1' : '0';
+    }
+    invalidateShowroomCache();
+    const label = field === 'is_hero' ? 'Hero slider' : 'Featured row';
+    showAdminToast(`${prod.name}: ${nextVal ? 'Added to' : 'Removed from'} ${label}`, 'success');
+    filterAdminProducts();
+  } catch (err) {
+    showAdminToast(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function duplicateProduct(id) {
+  const prod = products.find(p => Number(p.id) === Number(id));
+  const name = prod ? prod.name : `#${id}`;
+  try {
+    showAdminToast(`Duplicating "${name}"...`, 'success');
+    const res = await fetchMutate(`/api/admin/products/${id}/duplicate`, { method: 'POST' });
+    invalidateShowroomCache();
+    showAdminToast(`Created "${res.name}" — opening editor`, 'success');
+    const freshList = await fetchAPI('/api/products');
+    if (freshList) products = freshList;
+    showProductForm(res.id, 'basics');
+  } catch (err) {
+    showAdminToast(err.message, 'error');
+  }
+}
+
+function sortAndRenderAdminProducts() {
+  const mode = document.getElementById('admin-sort-filter')?.value || 'default';
+  const sorted = [...products];
+  if (mode === 'name-asc') {
+    sorted.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  } else if (mode === 'newest') {
+    sorted.sort((a, b) => Number(b.id) - Number(a.id));
+  } else if (mode === 'category') {
+    sorted.sort((a, b) => String(a.category_name || '').localeCompare(String(b.category_name || '')) || String(a.name || '').localeCompare(String(b.name || '')));
+  } else {
+    sorted.sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0) || String(a.name || '').localeCompare(String(b.name || '')));
+  }
+  const tbody = document.getElementById('admin-products-tbody');
+  if (tbody) tbody.innerHTML = renderProductRows(sorted);
+  filterAdminProducts();
 }
 
 function filterAdminProducts() {
@@ -744,6 +1066,7 @@ function filterAdminProducts() {
     const isFeatured = row.dataset.featured === '1';
     const isHero = row.dataset.hero === '1';
     const isBadged = row.dataset.badge === '1';
+    const hasNf = row.dataset.hasNf === '1';
 
     const matchesQuery = !query || rowSearch.includes(query);
     const matchesCat = !categoryId || rowCat === categoryId;
@@ -751,6 +1074,7 @@ function filterAdminProducts() {
     if (status === 'featured') matchesStatus = isFeatured;
     else if (status === 'hero') matchesStatus = isHero;
     else if (status === 'badge') matchesStatus = isBadged;
+    else if (status === 'no-nf') matchesStatus = !hasNf;
 
     if (matchesQuery && matchesCat && matchesStatus) {
       row.style.display = '';
@@ -785,10 +1109,12 @@ function clearProductFilters() {
   const searchInput = document.getElementById('admin-product-search');
   const catFilter = document.getElementById('admin-category-filter');
   const statusFilter = document.getElementById('admin-status-filter');
+  const sortFilter = document.getElementById('admin-sort-filter');
   if (searchInput) searchInput.value = '';
   if (catFilter) catFilter.value = '';
   if (statusFilter) statusFilter.value = '';
-  filterAdminProducts();
+  if (sortFilter) sortFilter.value = 'default';
+  sortAndRenderAdminProducts();
 }
 
 function clampAdminImageScale(value) {
@@ -851,11 +1177,14 @@ function buildProductImageTileHTML({ existingId = null, fileId = null, src = '',
   `;
 }
 
-async function showProductForm(id = null) {
+async function showProductForm(id = null, initialTab = 'basics') {
   const container = document.getElementById('product-form-container');
   if (!container) return;
 
   newProductFiles = [];
+  productFormDirty = false;
+  activeProductEditorTab = ['basics', 'nutrition', 'usage'].includes(initialTab) ? initialTab : 'basics';
+  activePreviewMode = activeProductEditorTab === 'nutrition' ? 'label' : (activeProductEditorTab === 'usage' ? 'usage' : 'card');
 
   let product = null;
   if (id) {
@@ -868,345 +1197,429 @@ async function showProductForm(id = null) {
     }
   }
 
+  const listCard = document.getElementById('products-list-card');
+  if (listCard) listCard.style.display = 'none';
+
   const initialBadgeColor = sanitizeHexColor(product?.badge_color, '#10b981');
   const initialBadgeText = (product && product.badge_text) ? product.badge_text : 'NEW';
+  const descBi = splitBilingualText(product ? product.description : '');
+  const ingBi = splitBilingualText(product ? product.ingredients : '');
+  const usageBi = splitBilingualText(product ? product.usage_instructions : '');
+
+  // Other products with nutrition tables available for 1-click Copy Label
+  const copyCandidates = (products || []).filter(p => (!product || Number(p.id) !== Number(product.id)) && p.nutrition_summary && p.nutrition_summary.tables > 0);
+  const initTableCount = product && product.nutrition_facts && Array.isArray(product.nutrition_facts.tables)
+    ? product.nutrition_facts.tables.length
+    : (product && product.specs && product.specs.length ? 1 : 0);
 
   container.innerHTML = `
-    <div class="admin-card">
-      <div class="admin-card-header">
-        <div style="display:flex; align-items:center; gap:10px;">
-          <h3 class="admin-card-title">${product ? 'Edit product' : 'New product'}</h3>
+    <div class="admin-card product-studio-card">
+      <!-- Top Focused Studio Bar -->
+      <div class="studio-topbar">
+        <div class="studio-topbar-left">
+          <button type="button" class="btn-admin btn-admin-secondary studio-back-btn" onclick="hideProductForm()">
+            <i class="fa-solid fa-arrow-left"></i> Back to Products
+          </button>
+          <div class="studio-title-wrap">
+            <h3 class="admin-card-title" id="studio-heading-title">${product ? escHTML(product.name) : 'New Product'}</h3>
+            <span class="studio-dirty-pill" id="studio-dirty-badge" hidden><i class="fa-solid fa-circle"></i> Unsaved changes</span>
+          </div>
         </div>
-        <div style="display:flex; align-items:center; gap:8px;">
-          ${product ? `<a href="/product.html?id=${Number(product.id)}" target="_blank" rel="noopener noreferrer" class="btn-admin btn-admin-secondary"><i class="fa-solid fa-arrow-up-right-from-square"></i> View on site</a>` : ''}
-          <button type="button" class="btn-admin btn-admin-secondary" onclick="hideProductForm()">Close</button>
+        <div class="studio-topbar-actions">
+          ${product ? `
+            <button type="button" class="btn-admin btn-admin-secondary" onclick="duplicateProduct(${Number(product.id)})" title="Clone this product">
+              <i class="fa-regular fa-copy"></i> <span>Duplicate</span>
+            </button>
+            <a href="/product.html?id=${Number(product.id)}" target="_blank" rel="noopener noreferrer" class="btn-admin btn-admin-secondary">
+              <i class="fa-solid fa-arrow-up-right-from-square"></i> <span>View live</span>
+            </a>
+          ` : ''}
+          <button type="submit" form="product-form" class="btn-admin btn-admin-primary" id="product-submit-top-btn">
+            <i class="fa-solid fa-floppy-disk"></i> ${product ? 'Save changes' : 'Create product'}
+          </button>
         </div>
       </div>
+
+      <!-- 3-Tab Studio Navigation -->
+      <div class="studio-tabs-bar" role="tablist" aria-label="Product editor sections">
+        <button type="button" role="tab" class="studio-tab ${activeProductEditorTab === 'basics' ? 'active' : ''}" data-editor-tab="basics" onclick="switchProductEditorTab('basics')">
+          <span class="studio-tab-num">1</span>
+          <i class="fa-solid fa-sliders"></i>
+          <span>Basics &amp; Photos</span>
+        </button>
+        <button type="button" role="tab" class="studio-tab ${activeProductEditorTab === 'nutrition' ? 'active' : ''}" data-editor-tab="nutrition" onclick="switchProductEditorTab('nutrition')">
+          <span class="studio-tab-num">2</span>
+          <i class="fa-solid fa-table-cells"></i>
+          <span>Nutrition Tables</span>
+          <span class="studio-tab-badge" id="studio-nf-tab-count">${initTableCount}</span>
+        </button>
+        <button type="button" role="tab" class="studio-tab ${activeProductEditorTab === 'usage' ? 'active' : ''}" data-editor-tab="usage" onclick="switchProductEditorTab('usage')">
+          <span class="studio-tab-num">3</span>
+          <i class="fa-solid fa-list-check"></i>
+          <span>How to Use &amp; Ingredients</span>
+        </button>
+      </div>
+
       <div class="product-editor-layout">
         <div class="product-editor-main">
         <form id="product-form" class="admin-form" onsubmit="saveProduct(event)">
           <input type="hidden" id="product-id" value="${product ? Number(product.id) : ''}">
 
-          <section class="form-section">
-            <h4>1. Name and category</h4>
-            <p class="section-help">This is what visitors see on the product card.</p>
-          <div class="form-row">
-            <div class="form-group">
-              <label for="product-name">Product name</label>
-              <input type="text" id="product-name" required value="${product ? escHTML(product.name) : ''}" placeholder="e.g. Whey X3 Chocolate Muffin">
-            </div>
-            <div class="form-group">
-              <label for="product-category">Category</label>
-              <select id="product-category" required>
-                <option value="">Select Category</option>
-                ${categories.map(c => `
-                  <option value="${Number(c.id)}" ${product && Number(product.category_id) === Number(c.id) ? 'selected' : ''}>${escHTML(c.name)}</option>
-                `).join('')}
-              </select>
-            </div>
-          </div>
+          <!-- TAB 1: BASICS, PLACEMENT, PHOTOS & FLAVORS -->
+          <div class="studio-panel ${activeProductEditorTab === 'basics' ? 'active' : ''}" id="studio-panel-basics">
+            <section class="form-section">
+              <h4>Product Basics</h4>
+              <p class="section-help">Core details displayed on catalog cards and the product page header.</p>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="product-name">Product Name *</label>
+                  <input type="text" id="product-name" required value="${product ? escHTML(product.name) : ''}" placeholder="e.g. Whey X3 Chocolate Muffin">
+                </div>
+                <div class="form-group">
+                  <label for="product-category">Category *</label>
+                  <select id="product-category" required>
+                    <option value="">Select Category</option>
+                    ${categories.map(c => `
+                      <option value="${Number(c.id)}" ${product && Number(product.category_id) === Number(c.id) ? 'selected' : ''}>${escHTML(c.name)}</option>
+                    `).join('')}
+                  </select>
+                </div>
+              </div>
 
-          <div class="form-group">
-            <label for="product-short-desc">Short line under the name</label>
-            <input type="text" id="product-short-desc" value="${product ? escHTML(product.short_description || '') : ''}" placeholder="Shown under the product name">
-          </div>
-          </section>
+              <div class="form-row form-row-3">
+                <div class="form-group">
+                  <label for="product-weight">Net Weight / Quantity</label>
+                  <input type="text" id="product-weight" value="${product ? escHTML(product.weight || '') : ''}" placeholder="2000 g or 60 capsules">
+                </div>
+                <div class="form-group">
+                  <label for="product-servings">Servings</label>
+                  <input type="text" id="product-servings" value="${product ? escHTML(product.servings || '') : ''}" placeholder="67">
+                </div>
+                <div class="form-group">
+                  <label for="product-order">Sort Order</label>
+                  <input type="number" id="product-order" value="${product ? (Number(product.sort_order) || 0) : 0}" min="0">
+                </div>
+              </div>
 
-          <section class="form-section">
-            <h4>2. Where it shows on the homepage</h4>
-            <p class="section-help">Leave both off and the product still appears in its category and in the full catalog.</p>
-            <div class="choice-grid">
-              <label class="choice-card">
-                <input type="checkbox" id="product-hero" ${product && (product.is_hero === 1 || product.is_hero === true || product.is_hero === '1') ? 'checked' : ''}>
-                <span>
-                  <strong>Large homepage slider</strong>
-                  <small>The big product at the top of the homepage.</small>
-                </span>
-              </label>
-              <label class="choice-card">
-                <input type="checkbox" id="product-featured" ${product && product.is_featured ? 'checked' : ''}>
-                <span>
-                  <strong>Featured products row</strong>
-                  <small>The product carousel under the slider.</small>
-                </span>
-              </label>
-            </div>
-          </section>
-
-          <details class="more-details" ${product && (product.description || product.weight || product.servings || product.badge_text || product.is_new) ? 'open' : ''}>
-            <summary>Size, description, and corner badge</summary>
-            <div class="form-group">
-              <label for="product-description">Full description</label>
-              <textarea id="product-description" placeholder="The longer text on the product page">${product ? escHTML(product.description || '') : ''}</textarea>
-            </div>
-            <div class="form-row">
               <div class="form-group">
-                <label for="product-weight">Size</label>
-                <input type="text" id="product-weight" value="${product ? escHTML(product.weight || '') : ''}" placeholder="2000g or 60 capsules">
+                <label for="product-short-desc">Short Summary Line</label>
+                <input type="text" id="product-short-desc" value="${product ? escHTML(product.short_description || '') : ''}" placeholder="Brief tagline shown in hero showcase & search previews">
               </div>
-              <div class="form-group">
-                <label for="product-servings">Servings</label>
-                <input type="text" id="product-servings" value="${product ? escHTML(product.servings || '') : ''}" placeholder="67">
-              </div>
-            </div>
-            <div class="form-group">
-              <label for="product-order">Order in lists</label>
-              <input type="number" id="product-order" value="${product ? (Number(product.sort_order) || 0) : 0}" min="0">
-              <div class="form-hint">Lower numbers appear first. This also sets the order of the homepage slider.</div>
-            </div>
-          <div class="form-group">
-            <label>Corner badge</label>
-            <div class="form-hint" style="margin-bottom:10px;">Optional label on the top-right of the product card. Flavors stay on the top-left.</div>
-            <div class="admin-badge-box">
-              <div class="form-row">
+
+              <div class="bilingual-grid">
                 <div class="form-group" style="margin-bottom:0;">
-                  <div class="form-check" style="margin-top:6px;">
-                    <input type="checkbox" id="product-new" ${product && (product.is_new === 1 || product.is_new === true || product.is_new === '1') ? 'checked' : ''} onchange="updateLiveBadgePreview()">
-                    <label for="product-new" style="font-weight:600;">Show a badge</label>
-                  </div>
-                  <div class="form-hint">Turn this on to put a small label on the card.</div>
+                  <label for="product-description-en"><span class="lang-tag">EN</span> Full Description (English)</label>
+                  <textarea id="product-description-en" rows="4" placeholder="Product overview in English...">${escHTML(descBi.en)}</textarea>
                 </div>
-
                 <div class="form-group" style="margin-bottom:0;">
-                  <label for="product-badge-text">Badge text</label>
-                  <input type="text" id="product-badge-text" value="${product ? escHTML(product.badge_text || '') : ''}" placeholder="NEW, LIMITED, HOT" oninput="updateLiveBadgePreview()">
-                  <div class="form-hint">Leave blank to use NEW.</div>
+                  <label for="product-description-sv"><span class="lang-tag">SV</span> Full Description (Svenska)</label>
+                  <textarea id="product-description-sv" rows="4" placeholder="Produktbeskrivning på svenska (valfritt)...">${escHTML(descBi.sv)}</textarea>
                 </div>
               </div>
+            </section>
 
-              <div style="margin-top:14px;">
-                <label style="font-size:0.8rem; font-weight:600; color:var(--admin-text-secondary); margin-bottom:6px; display:block;">Badge color</label>
-                <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-                  <div class="flavor-color-picker-wrap">
-                    <input type="color" id="product-badge-color" value="${initialBadgeColor}" oninput="syncBadgeColor(this.value)">
-                    <input type="text" id="product-badge-color-hex" class="flavor-hex-input" maxlength="7" value="${initialBadgeColor.toUpperCase()}" oninput="syncBadgeColor(this.value)">
-                  </div>
-
-                  <div class="admin-color-presets">
-                    <span class="admin-preset-chip" onclick="setBadgePreset('#10b981', 'NEW')">
-                      <span class="preset-dot" style="background:#10b981;"></span> Emerald NEW
-                    </span>
-                    <span class="admin-preset-chip" onclick="setBadgePreset('#f59e0b', 'HOT')">
-                      <span class="preset-dot" style="background:#f59e0b;"></span> Amber HOT
-                    </span>
-                    <span class="admin-preset-chip" onclick="setBadgePreset('#ef4444', 'SALE')">
-                      <span class="preset-dot" style="background:#ef4444;"></span> Crimson SALE
-                    </span>
-                    <span class="admin-preset-chip" onclick="setBadgePreset('#06b6d4', 'FRESH')">
-                      <span class="preset-dot" style="background:#06b6d4;"></span> Cyan FRESH
-                    </span>
-                    <span class="admin-preset-chip" onclick="setBadgePreset('#8b5cf6', 'LIMITED')">
-                      <span class="preset-dot" style="background:#8b5cf6;"></span> Purple LIMITED
-                    </span>
-                    <span class="admin-preset-chip" onclick="setBadgePreset('#ffffff', 'STEALTH')">
-                      <span class="preset-dot" style="background:#ffffff;"></span> Titanium WHITE
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Live Card Corner Simulation -->
-              <div class="admin-badge-preview-wrap">
-                <div>
-                  <div class="admin-badge-preview-label">Preview</div>
-                  <div style="font-size:0.75rem; color:var(--admin-text-muted); margin-top:2px;">Flavor stays on the left. This badge stays on the right.</div>
-                </div>
-                <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
-                  <span class="product-flavor-badge" style="position:static; pointer-events:none;">
-                    <span class="flavor-dot" style="background:#10b981;"></span>
-                    <span>Flavor Badge</span>
+            <section class="form-section">
+              <h4>Homepage Placement &amp; Corner Badge</h4>
+              <p class="section-help">Choose whether this product appears in the homepage Hero Slider or Featured Carousel.</p>
+              <div class="choice-grid">
+                <label class="choice-card">
+                  <input type="checkbox" id="product-hero" ${product && (product.is_hero === 1 || product.is_hero === true || product.is_hero === '1') ? 'checked' : ''}>
+                  <span>
+                    <strong>Hero Slider</strong>
+                    <small>Featured in the main full-screen showcase at the top of the homepage.</small>
                   </span>
-
-                  <span id="admin-live-badge-preview" class="product-custom-badge" style="position:static; pointer-events:none; border-color:${initialBadgeColor}55; box-shadow:0 4px 14px ${initialBadgeColor}33;">
-                    <span id="admin-live-badge-dot" class="badge-dot" style="background:${initialBadgeColor};"></span>
-                    <span id="admin-live-badge-text">${escHTML(initialBadgeText)}</span>
+                </label>
+                <label class="choice-card">
+                  <input type="checkbox" id="product-featured" ${product && product.is_featured ? 'checked' : ''}>
+                  <span>
+                    <strong>Featured Row</strong>
+                    <small>Highlighted in the featured carousel below the hero.</small>
                   </span>
-                </div>
+                </label>
               </div>
-            </div>
-          </div>
-          </details>
 
-          <section class="form-section">
-            <h4>3. Photo</h4>
-            <p class="section-help">The starred photo is the one on catalog cards. Each photo has its own size. 100% is the normal catalog size.</p>
-          <div class="form-group">
-            <div class="image-upload-area" id="product-image-upload">
-              <div class="image-upload-icon"><i class="fa-solid fa-cloud-arrow-up"></i></div>
-              <div class="image-upload-text">Click or drop a photo here</div>
-              <div class="image-upload-hint">JPG, PNG, or WebP</div>
-              <input type="file" id="product-images" accept="image/jpeg,image/png,image/gif,image/webp" multiple>
-            </div>
-            <div class="image-preview-grid" id="product-image-preview">
-              ${product && product.images ? product.images.map((img, idx) =>
-                buildProductImageTileHTML({
-                  existingId: img.id,
-                  src: img.image_path,
-                  isPrimary: Boolean(img.is_primary),
-                  index: idx,
-                  scale: img.display_scale
-                })
-              ).join('') : ''}
-            </div>
-          </div>
-          </section>
+              <details class="more-details" style="margin-top:10px;" ${product && (product.badge_text || product.is_new) ? 'open' : ''}>
+                <summary><i class="fa-solid fa-tag" style="margin-right:6px;"></i> Custom Corner Badge (NEW / HOT / LIMITED)</summary>
+                <div class="admin-badge-box" style="margin-top:8px;">
+                  <div class="form-row">
+                    <div class="form-group" style="margin-bottom:0;">
+                      <div class="form-check" style="margin-top:6px;">
+                        <input type="checkbox" id="product-new" ${product && (product.is_new === 1 || product.is_new === true || product.is_new === '1') ? 'checked' : ''} onchange="updateLiveBadgePreview()">
+                        <label for="product-new" style="font-weight:600;">Show corner badge</label>
+                      </div>
+                      <div class="form-hint">Displayed top-right on catalog cards.</div>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                      <label for="product-badge-text">Badge Text</label>
+                      <input type="text" id="product-badge-text" value="${product ? escHTML(product.badge_text || '') : ''}" placeholder="NEW, LIMITED, HOT" oninput="updateLiveBadgePreview()">
+                    </div>
+                  </div>
+                  <div style="margin-top:12px;">
+                    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                      <div class="flavor-color-picker-wrap">
+                        <input type="color" id="product-badge-color" value="${initialBadgeColor}" oninput="syncBadgeColor(this.value)">
+                        <input type="text" id="product-badge-color-hex" class="flavor-hex-input" maxlength="7" value="${initialBadgeColor.toUpperCase()}" oninput="syncBadgeColor(this.value)">
+                      </div>
+                      <div class="admin-color-presets">
+                        <span class="admin-preset-chip" onclick="setBadgePreset('#10b981', 'NEW')"><span class="preset-dot" style="background:#10b981;"></span> NEW</span>
+                        <span class="admin-preset-chip" onclick="setBadgePreset('#f59e0b', 'HOT')"><span class="preset-dot" style="background:#f59e0b;"></span> HOT</span>
+                        <span class="admin-preset-chip" onclick="setBadgePreset('#ef4444', 'SALE')"><span class="preset-dot" style="background:#ef4444;"></span> SALE</span>
+                        <span class="admin-preset-chip" onclick="setBadgePreset('#06b6d4', 'FRESH')"><span class="preset-dot" style="background:#06b6d4;"></span> FRESH</span>
+                        <span class="admin-preset-chip" onclick="setBadgePreset('#8b5cf6', 'LIMITED')"><span class="preset-dot" style="background:#8b5cf6;"></span> LIMITED</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="admin-badge-preview-wrap" style="margin-top:12px;">
+                    <span class="admin-badge-preview-label">Corner Preview</span>
+                    <span id="admin-live-badge-preview" class="product-custom-badge" style="position:static; pointer-events:none; border-color:${initialBadgeColor}55; box-shadow:0 4px 14px ${initialBadgeColor}33;">
+                      <span id="admin-live-badge-dot" class="badge-dot" style="background:${initialBadgeColor};"></span>
+                      <span id="admin-live-badge-text">${escHTML(initialBadgeText)}</span>
+                    </span>
+                  </div>
+                </div>
+              </details>
+            </section>
 
-          <section class="form-section">
-            <h4>4. Flavor</h4>
-            <p class="section-help">One flavor is enough for most products. The color is the dot on the product card.</p>
-            <div class="dynamic-rows" id="flavors-rows"></div>
-            <button type="button" class="btn-add-row" onclick="addFlavorRow()"><i class="fa-solid fa-plus" style="margin-right:4px;"></i> Add flavor</button>
-            <div id="variant-sync-helper" class="variant-sync-banner"></div>
-          </section>
-
-          <section class="form-section nf-builder-section">
-            <div class="nf-builder-header">
-              <div>
-                <h4>5. Nutrition Facts &amp; Label Tables</h4>
-                <p class="section-help">Create and customize Nutrition Facts &amp; Active Ingredients tables just like the printed packaging labels — with full control over columns, rows, border styles, quick-guide icons, and footnotes.</p>
-              </div>
-              <span class="nf-builder-pill"><i class="fa-solid fa-table-cells"></i> Full Table Privileges</span>
-            </div>
-
-            <!-- Label Meta & Packaging Info -->
-            <div class="nf-meta-box">
-              <div class="nf-subhead">Label Header &amp; Packaging Details</div>
-              <div class="form-row">
-                <div class="form-group">
-                  <label for="nf-title">Label Title</label>
-                  <input type="text" id="nf-title" placeholder="Nutrition Facts" oninput="nfUpdateMeta('title', this.value)">
-                </div>
-                <div class="form-group">
-                  <label for="nf-subtitle">Swedish Subtitle</label>
-                  <input type="text" id="nf-subtitle" placeholder="NÄRINGSVÄRDE / AKTIVA INGREDIENSER" oninput="nfUpdateMeta('subtitle', this.value)">
-                </div>
-              </div>
-              <div class="form-row">
-                <div class="form-group">
-                  <label for="nf-serving-size">Serving Size</label>
-                  <input type="text" id="nf-serving-size" placeholder="e.g. 30 g (1 scoop) or 2 capsules" oninput="nfUpdateMeta('servingSize', this.value)">
-                </div>
-                <div class="form-group">
-                  <label for="nf-ean">EAN-13 Barcode</label>
-                  <input type="text" id="nf-ean" placeholder="e.g. 9504000533007" oninput="nfUpdateMeta('ean', this.value)">
-                </div>
-              </div>
-              <div class="form-row">
-                <div class="form-group">
-                  <label for="nf-allergens">Allergens</label>
-                  <input type="text" id="nf-allergens" placeholder="e.g. Contains MILK and SOY" oninput="nfUpdateMeta('allergens', this.value)">
-                </div>
-                <div class="form-group">
-                  <label for="nf-caffeine">Caffeine / Special Advisory</label>
-                  <input type="text" id="nf-caffeine" placeholder="e.g. Contains caffeine. Not recommended for children..." oninput="nfUpdateMeta('caffeineNote', this.value)">
-                </div>
-              </div>
-              <div class="form-row">
-                <div class="form-group">
-                  <label for="nf-storage-en">Storage &amp; Best Before (EN)</label>
-                  <input type="text" id="nf-storage-en" placeholder="Store in a cool, dry place..." oninput="nfUpdateMeta('storageEn', this.value)">
-                </div>
-                <div class="form-group">
-                  <label for="nf-storage-sv">Storage &amp; Best Before (SV)</label>
-                  <input type="text" id="nf-storage-sv" placeholder="Förvaras torrt och svalt..." oninput="nfUpdateMeta('storageSv', this.value)">
-                </div>
-              </div>
+            <section class="form-section">
+              <h4>Product Photos</h4>
+              <p class="section-help">Saved at original full resolution with zero compression. Starred photo is the main catalog cover.</p>
               <div class="form-group" style="margin-bottom:0;">
-                <label for="nf-manufacturer">Manufacturer / Origin Line</label>
-                <input type="text" id="nf-manufacturer" placeholder="Manufactured in Sweden by 13:E PROTEIN IMPORT · Speditionsvägen 45, 142 50 Skogås, Stockholm" oninput="nfUpdateMeta('manufacturer', this.value)">
+                <div class="image-upload-area" id="product-image-upload">
+                  <div class="image-upload-icon"><i class="fa-solid fa-cloud-arrow-up"></i></div>
+                  <div class="image-upload-text">Click or drag &amp; drop product photos here</div>
+                  <div class="image-upload-hint">PNG, WebP, or JPG — transparent backgrounds recommended</div>
+                  <input type="file" id="product-images" accept="image/jpeg,image/png,image/gif,image/webp" multiple>
+                </div>
+                <div class="image-preview-grid" id="product-image-preview">
+                  ${product && product.images ? product.images.map((img, idx) =>
+                    buildProductImageTileHTML({
+                      existingId: img.id,
+                      src: img.image_path,
+                      isPrimary: Boolean(img.is_primary),
+                      index: idx,
+                      scale: img.display_scale
+                    })
+                  ).join('') : ''}
+                </div>
               </div>
-            </div>
+            </section>
 
-            <!-- Quick-Guide Icons Builder -->
-            <div class="nf-meta-box">
-              <div class="nf-subhead-row">
-                <span class="nf-subhead">Quick-Guide Usage Icons (Shown in "How to Use" Tab)</span>
+            <section class="form-section">
+              <h4>Flavor Badge</h4>
+              <p class="section-help">The flavor name and dot color shown on the top-left of catalog cards and the product page.</p>
+              <div class="dynamic-rows" id="flavors-rows"></div>
+              <button type="button" class="btn-add-row" onclick="addFlavorRow()"><i class="fa-solid fa-plus" style="margin-right:4px;"></i> Add Flavor</button>
+              <div id="variant-sync-helper" class="variant-sync-banner"></div>
+            </section>
+          </div>
+
+          <!-- TAB 2: NUTRITION FACTS TABLE BUILDER -->
+          <div class="studio-panel ${activeProductEditorTab === 'nutrition' ? 'active' : ''}" id="studio-panel-nutrition">
+            <section class="form-section nf-builder-section">
+              <div class="nf-builder-header">
+                <div>
+                  <h4>Nutrition Facts &amp; Active Ingredients Tables</h4>
+                  <p class="section-help">Build tables identical to the printed packaging labels. Add columns, switch between Grid and Horizontal rules, or copy an existing product's layout in 1 click.</p>
+                </div>
+                <span class="nf-builder-pill"><i class="fa-solid fa-table-cells"></i> Full Table Privileges</span>
+              </div>
+
+              <!-- 1-Click Copy Tables From Another Product -->
+              ${copyCandidates.length > 0 ? `
+                <div class="nf-copy-bar">
+                  <label for="nf-copy-source"><i class="fa-regular fa-clone"></i> Copy table from existing product:</label>
+                  <select id="nf-copy-source">
+                    <option value="">Choose a product to copy from...</option>
+                    ${copyCandidates.map(cp => `<option value="${Number(cp.id)}">${escHTML(cp.name)} (${cp.nutrition_summary.tables} tbl · ${cp.nutrition_summary.rows} rows)</option>`).join('')}
+                  </select>
+                  <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfCopyFromProduct()">
+                    <i class="fa-solid fa-copy"></i> Copy Label
+                  </button>
+                </div>
+              ` : ''}
+
+              <!-- Quick-Create Table Templates -->
+              <div class="nf-tables-toolbar">
+                <div class="nf-subhead">Add New Table</div>
+                <div class="nf-preset-bar">
+                  <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfAddTablePreset('nutrition')">
+                    <i class="fa-solid fa-plus"></i> Nutrition Facts (Serving + 100 g)
+                  </button>
+                  <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfAddTablePreset('active')">
+                    <i class="fa-solid fa-plus"></i> Active Ingredients (Serving + % DRI)
+                  </button>
+                  <button type="button" class="nf-preset-btn" onclick="nfAddTablePreset('pwo')">
+                    <i class="fa-solid fa-plus"></i> Pre-Workout (1 Scoop + 2 Scoops + % DRI)
+                  </button>
+                  <button type="button" class="nf-preset-btn" onclick="nfAddTablePreset('blank')">
+                    <i class="fa-solid fa-table"></i> Blank Custom Table
+                  </button>
+                </div>
+              </div>
+
+              <!-- Editable Tables Container -->
+              <div id="nf-tables-container" class="nf-tables-container"></div>
+
+              <!-- Collapsible Label Header, Barcode & Footnotes -->
+              <details class="more-details" style="margin-top:16px;" open>
+                <summary><i class="fa-solid fa-barcode" style="margin-right:6px;"></i> Label Header, Serving Size, EAN Barcode &amp; Footnotes</summary>
+                <div style="padding-top:10px;">
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="nf-title">Label Title</label>
+                      <input type="text" id="nf-title" placeholder="Nutrition Facts" oninput="nfUpdateMeta('title', this.value)">
+                    </div>
+                    <div class="form-group">
+                      <label for="nf-subtitle">Swedish Subtitle</label>
+                      <input type="text" id="nf-subtitle" placeholder="NÄRINGSVÄRDE / AKTIVA INGREDIENSER" oninput="nfUpdateMeta('subtitle', this.value)">
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="nf-serving-size">Serving Size</label>
+                      <input type="text" id="nf-serving-size" placeholder="e.g. 30 g (1 scoop) or 2 capsules" oninput="nfUpdateMeta('servingSize', this.value)">
+                    </div>
+                    <div class="form-group">
+                      <label for="nf-ean">EAN-13 Barcode</label>
+                      <input type="text" id="nf-ean" placeholder="e.g. 9504000533038" oninput="nfUpdateMeta('ean', this.value)">
+                    </div>
+                  </div>
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="nf-caffeine">Caffeine / Special Advisory</label>
+                      <input type="text" id="nf-caffeine" placeholder="e.g. Contains caffeine. Not recommended for children..." oninput="nfUpdateMeta('caffeineNote', this.value)">
+                    </div>
+                    <div class="form-group">
+                      <label for="nf-manufacturer">Manufacturer / Origin Line</label>
+                      <input type="text" id="nf-manufacturer" placeholder="Manufactured in Sweden by 13:E PROTEIN IMPORT..." oninput="nfUpdateMeta('manufacturer', this.value)">
+                    </div>
+                  </div>
+                  <div class="form-group" style="margin-bottom:4px;">
+                    <div class="nf-subhead-row" style="margin-bottom:6px;">
+                      <label for="nf-footnotes" style="margin-bottom:0;">Footnotes &amp; EFSA Health Claims (one per line)</label>
+                      <button type="button" class="nf-preset-btn" onclick="nfInsertStandardNrvNote()">
+                        <i class="fa-solid fa-asterisk"></i> Insert DRI/NRV Note
+                      </button>
+                    </div>
+                    <textarea id="nf-footnotes" rows="3" placeholder="DRI/NRV = dagligt referensintag / nutrient reference value. — = ej fastställt / not established." oninput="nfUpdateFootnotes(this.value)"></textarea>
+                  </div>
+                </div>
+              </details>
+            </section>
+          </div>
+
+          <!-- TAB 3: HOW TO USE, QUICK-GUIDE ICONS, STORAGE & INGREDIENTS -->
+          <div class="studio-panel ${activeProductEditorTab === 'usage' ? 'active' : ''}" id="studio-panel-usage">
+            <section class="form-section">
+              <div class="nf-subhead-row" style="margin-bottom:10px;">
+                <div>
+                  <h4 style="margin-bottom:2px;">Quick-Guide Usage Icons</h4>
+                  <p class="section-help" style="margin-bottom:0;">Visual dosage strip shown at the top of the storefront "How to Use" tab.</p>
+                </div>
                 <div class="nf-preset-bar">
                   <button type="button" class="nf-preset-btn" onclick="nfApplyQuickGuidePreset('powder')"><i class="fa-solid fa-spoon"></i> Powder 3-Step</button>
                   <button type="button" class="nf-preset-btn" onclick="nfApplyQuickGuidePreset('capsule')"><i class="fa-solid fa-capsules"></i> Capsule 2-Step</button>
                   <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfAddQuickGuideStep()"><i class="fa-solid fa-plus"></i> Add Step</button>
                 </div>
               </div>
-              <div id="nf-quickguide-list" class="nf-quickguide-list"></div>
-            </div>
+              <div id="nf-quickguide-list" class="nf-quickguide-list" style="margin-bottom:14px;"></div>
+            </section>
 
-            <!-- Tables Creator Toolbar -->
-            <div class="nf-tables-toolbar">
-              <div class="nf-subhead">Label Tables</div>
-              <div class="nf-preset-bar">
-                <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfAddTablePreset('nutrition')">
-                  <i class="fa-solid fa-plus"></i> Nutrition Facts (Serving + 100 g)
-                </button>
-                <button type="button" class="nf-preset-btn nf-preset-btn--accent" onclick="nfAddTablePreset('active')">
-                  <i class="fa-solid fa-plus"></i> Active Ingredients (Serving + % DRI)
-                </button>
-                <button type="button" class="nf-preset-btn" onclick="nfAddTablePreset('pwo')">
-                  <i class="fa-solid fa-plus"></i> Pre-Workout (1 Scoop + 2 Scoops + % DRI)
-                </button>
-                <button type="button" class="nf-preset-btn" onclick="nfAddTablePreset('blank')">
-                  <i class="fa-solid fa-table"></i> Blank Custom Table
-                </button>
+            <section class="form-section">
+              <h4>How to Use &amp; Storage</h4>
+              <p class="section-help">Enter English and Swedish separately — they automatically format into clean bilingual sections on the website.</p>
+              <div class="bilingual-grid" style="margin-bottom:16px;">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="product-usage-en"><span class="lang-tag">EN</span> Directions (English)</label>
+                  <textarea id="product-usage-en" rows="5" placeholder="Mix 1 scoop (30 g) with 300–400 ml water or milk...">${escHTML(usageBi.en)}</textarea>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="product-usage-sv"><span class="lang-tag">SV</span> Användning (Svenska)</label>
+                  <textarea id="product-usage-sv" rows="5" placeholder="Blanda 1 skopa (30 g) med 3–4 dl vatten eller mjölk...">${escHTML(usageBi.sv)}</textarea>
+                </div>
               </div>
-            </div>
-
-            <!-- Dynamic Editable Tables -->
-            <div id="nf-tables-container" class="nf-tables-container"></div>
-
-            <!-- Footnotes -->
-            <div class="form-group" style="margin-top:16px;">
-              <div class="nf-subhead-row" style="margin-bottom:6px;">
-                <label for="nf-footnotes" style="margin-bottom:0;">Footnotes &amp; EFSA Health Claims (one per line)</label>
-                <button type="button" class="nf-preset-btn" onclick="nfInsertStandardNrvNote()">
-                  <i class="fa-solid fa-asterisk"></i> Insert DRI/NRV Note
-                </button>
+              <div class="form-row">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="nf-storage-en"><span class="lang-tag">EN</span> Storage &amp; Best Before</label>
+                  <input type="text" id="nf-storage-en" placeholder="Store in a cool, dry place, tightly closed..." oninput="nfUpdateMeta('storageEn', this.value)">
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="nf-storage-sv"><span class="lang-tag">SV</span> Förvaring &amp; Bäst före</label>
+                  <input type="text" id="nf-storage-sv" placeholder="Förvaras torrt och svalt, väl försluten..." oninput="nfUpdateMeta('storageSv', this.value)">
+                </div>
               </div>
-              <textarea id="nf-footnotes" rows="3" placeholder="DRI/NRV = dagligt referensintag / nutrient reference value. — = ej fastställt / not established." oninput="nfUpdateFootnotes(this.value)"></textarea>
-            </div>
+            </section>
 
-            <!-- Live Nutrition Facts Label Preview -->
-            <div class="nf-preview-shell">
-              <div class="nf-preview-bar">
-                <span><i class="fa-solid fa-eye"></i> Live Storefront Label Preview</span>
-                <span class="nf-preview-hint">Updates instantaneously as you build tables</span>
+            <section class="form-section">
+              <h4>Ingredients &amp; Allergens</h4>
+              <p class="section-help">Allergens automatically display as a highlighted callout on both the Nutrition Facts label and Ingredients tab.</p>
+              <div class="form-group">
+                <label for="nf-allergens">Allergen Warning</label>
+                <input type="text" id="nf-allergens" placeholder="e.g. Contains MILK and SOY (leave blank if none)" oninput="nfUpdateMeta('allergens', this.value)">
               </div>
-              <div id="nf-live-preview-box" class="nf-live-preview-box"></div>
-            </div>
-          </section>
-
-          <section class="form-section">
-            <h4>6. Ingredients &amp; How to Use</h4>
-            <p class="section-help">Bilingual text is supported — separate English and Swedish with a line containing only <code>Svenska</code>.</p>
-            <div class="form-group">
-              <label for="product-ingredients">Ingredients</label>
-              <textarea id="product-ingredients" placeholder="Ingredient list (English, then optional Svenska section)">${product ? escHTML(product.ingredients || '') : ''}</textarea>
-            </div>
-            <div class="form-group">
-              <label for="product-usage">How to use</label>
-              <textarea id="product-usage" placeholder="Recommended use and dosage instructions">${product ? escHTML(product.usage_instructions || '') : ''}</textarea>
-            </div>
-          </section>
+              <div class="bilingual-grid">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="product-ingredients-en"><span class="lang-tag">EN</span> Ingredients (English)</label>
+                  <textarea id="product-ingredients-en" rows="5" placeholder="Full ingredient list in English...">${escHTML(ingBi.en)}</textarea>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="product-ingredients-sv"><span class="lang-tag">SV</span> Ingredienser (Svenska)</label>
+                  <textarea id="product-ingredients-sv" rows="5" placeholder="Ingrediensförteckning på svenska...">${escHTML(ingBi.sv)}</textarea>
+                </div>
+              </div>
+            </section>
+          </div>
 
           <div class="form-actions">
-            <button type="button" class="btn-admin btn-admin-secondary" onclick="hideProductForm()">Cancel</button>
-            <button type="submit" class="btn-admin btn-admin-primary" id="product-submit-btn">${product ? 'Save changes' : 'Create product'}</button>
+            <span class="form-shortcut-hint"><kbd>Ctrl</kbd> + <kbd>S</kbd> to save</span>
+            <div style="display:flex; gap:10px;">
+              <button type="button" class="btn-admin btn-admin-secondary" onclick="hideProductForm()">Back to Products</button>
+              <button type="submit" class="btn-admin btn-admin-primary" id="product-submit-btn">${product ? 'Save changes' : 'Create product'}</button>
+            </div>
           </div>
         </form>
         </div>
-        <aside class="product-live-preview" aria-label="Catalog card preview">
-          <p class="live-preview-kicker">Catalog card</p>
-          <div class="product-card" id="live-preview-card">
-            <span class="product-custom-badge" id="live-preview-badge" hidden></span>
-            <span class="product-flavor-badge" id="live-preview-flavor" hidden></span>
-            <div class="product-card-image" id="live-preview-image">
-              <i class="fa-solid fa-box"></i>
-            </div>
-            <div class="product-card-info">
-              <div class="product-card-category" id="live-preview-category">Category</div>
-              <div class="product-card-name" id="live-preview-name">Product name</div>
-              <div class="product-card-meta" id="live-preview-meta"></div>
-            </div>
+
+        <!-- Sticky Right Live Preview Panel with 3-Mode Switcher -->
+        <aside class="product-live-preview" aria-label="Live storefront preview">
+          <div class="preview-mode-switcher" role="tablist" aria-label="Preview view">
+            <button type="button" class="preview-mode-btn ${activePreviewMode === 'card' ? 'active' : ''}" data-preview-mode="card" onclick="switchStudioPreviewMode('card')">
+              <i class="fa-regular fa-id-card"></i> Card
+            </button>
+            <button type="button" class="preview-mode-btn ${activePreviewMode === 'label' ? 'active' : ''}" data-preview-mode="label" onclick="switchStudioPreviewMode('label')">
+              <i class="fa-solid fa-table-cells"></i> Label
+            </button>
+            <button type="button" class="preview-mode-btn ${activePreviewMode === 'usage' ? 'active' : ''}" data-preview-mode="usage" onclick="switchStudioPreviewMode('usage')">
+              <i class="fa-solid fa-list-check"></i> Usage
+            </button>
           </div>
-          <p class="section-help">This is the products-page card. Drag Size on a photo to change how big it looks.</p>
+
+          <!-- Preview Mode 1: Catalog Card -->
+          <div class="preview-pane ${activePreviewMode === 'card' ? 'active' : ''}" id="preview-pane-card">
+            <div class="product-card" id="live-preview-card">
+              <span class="product-custom-badge" id="live-preview-badge" hidden></span>
+              <span class="product-flavor-badge" id="live-preview-flavor" hidden></span>
+              <div class="product-card-image" id="live-preview-image">
+                <i class="fa-solid fa-box"></i>
+              </div>
+              <div class="product-card-info">
+                <div class="product-card-category" id="live-preview-category">Category</div>
+                <div class="product-card-name" id="live-preview-name">Product name</div>
+                <div class="product-card-meta" id="live-preview-meta"></div>
+              </div>
+            </div>
+            <p class="section-help">Live catalog card. Adjust Size slider on photos to scale how the tub/bottle sits.</p>
+          </div>
+
+          <!-- Preview Mode 2: Storefront Nutrition Facts Label -->
+          <div class="preview-pane ${activePreviewMode === 'label' ? 'active' : ''}" id="preview-pane-label">
+            <div id="nf-live-preview-box" class="nf-live-preview-box nf-live-preview-box--rail"></div>
+          </div>
+
+          <!-- Preview Mode 3: How to Use & Allergens -->
+          <div class="preview-pane ${activePreviewMode === 'usage' ? 'active' : ''}" id="preview-pane-usage">
+            <div id="usage-live-preview-box" class="nf-live-preview-box nf-live-preview-box--rail"></div>
+          </div>
         </aside>
       </div>
     </div>
@@ -1228,14 +1641,45 @@ async function showProductForm(id = null) {
   updateLiveBadgePreview();
   const productForm = document.getElementById('product-form');
   if (productForm) {
-    productForm.addEventListener('input', refreshProductLivePreview);
-    productForm.addEventListener('change', refreshProductLivePreview);
+    const onEdit = () => {
+      markProductFormDirty(true);
+      const heading = document.getElementById('studio-heading-title');
+      const liveName = document.getElementById('product-name')?.value.trim();
+      if (heading && liveName) heading.textContent = liveName;
+      refreshProductLivePreview();
+    };
+    productForm.addEventListener('input', onEdit);
+    productForm.addEventListener('change', onEdit);
   }
   refreshProductLivePreview();
+  markProductFormDirty(false);
 
   requestAnimationFrame(() => {
-    container.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    document.getElementById('product-name')?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+}
+
+function switchProductEditorTab(tabName) {
+  activeProductEditorTab = tabName;
+  document.querySelectorAll('.studio-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.editorTab === tabName);
+  });
+  document.querySelectorAll('.studio-panel').forEach(panel => {
+    panel.classList.toggle('active', panel.id === `studio-panel-${tabName}`);
+  });
+  // Auto-sync sticky right preview to match what the admin is editing!
+  if (tabName === 'nutrition') switchStudioPreviewMode('label');
+  else if (tabName === 'usage') switchStudioPreviewMode('usage');
+  else switchStudioPreviewMode('card');
+}
+
+function switchStudioPreviewMode(mode) {
+  activePreviewMode = mode;
+  document.querySelectorAll('.preview-mode-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.previewMode === mode);
+  });
+  document.querySelectorAll('.preview-pane').forEach(pane => {
+    pane.classList.toggle('active', pane.id === `preview-pane-${mode}`);
   });
 }
 
@@ -1338,15 +1782,26 @@ function refreshProductLivePreview() {
   void desc;
 }
 
-function hideProductForm() {
+async function hideProductForm(force = false) {
+  if (!force && productFormDirty) {
+    const leave = await adminConfirm({
+      title: 'Discard Unsaved Changes?',
+      message: 'You have unsaved edits on this product. Return to Products without saving?',
+      confirmText: 'Discard Changes',
+      danger: true
+    });
+    if (!leave) return;
+  }
+  productFormDirty = false;
   const container = document.getElementById('product-form-container');
   if (container) {
     container.style.display = 'none';
     container.innerHTML = '';
   }
+  const listCard = document.getElementById('products-list-card');
+  if (listCard) listCard.style.display = '';
   newProductFiles = [];
-  const card = document.querySelector('.admin-card');
-  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 // ===== NUTRITION FACTS TABLE BUILDER (Full Admin Privileges) =====
@@ -1636,11 +2091,74 @@ function nfAddTablePreset(preset) {
   renderAdminNutritionPreview();
 }
 
-function nfDeleteTable(tIdx) {
-  if (!confirm(`Remove Table #${tIdx + 1}?`)) return;
+async function nfCopyFromProduct() {
+  const sel = document.getElementById('nf-copy-source');
+  const sourceId = sel?.value;
+  if (!sourceId) {
+    showAdminToast('Select a product to copy its table from', 'error');
+    return;
+  }
+  try {
+    const src = await fetchAPI(`/api/products/${sourceId}`);
+    if (!src || !src.nutrition_facts || !Array.isArray(src.nutrition_facts.tables) || !src.nutrition_facts.tables.length) {
+      showAdminToast('Selected product has no nutrition tables', 'error');
+      return;
+    }
+    const copy = JSON.parse(JSON.stringify(src.nutrition_facts));
+    nfBuilderState.tables = copy.tables;
+    nfBuilderState.title = copy.title || nfBuilderState.title;
+    nfBuilderState.subtitle = copy.subtitle || nfBuilderState.subtitle;
+    nfBuilderState.tableStyle = copy.tableStyle || 'grid';
+    if (!nfBuilderState.servingSize && copy.servingSize) nfBuilderState.servingSize = copy.servingSize;
+    if ((!nfBuilderState.quickGuide || !nfBuilderState.quickGuide.length) && Array.isArray(copy.quickGuide)) {
+      nfBuilderState.quickGuide = copy.quickGuide;
+    }
+    if (!nfBuilderState.storageEn && copy.storageEn) nfBuilderState.storageEn = copy.storageEn;
+    if (!nfBuilderState.storageSv && copy.storageSv) nfBuilderState.storageSv = copy.storageSv;
+    if ((!nfBuilderState.footnotes || !nfBuilderState.footnotes.length) && Array.isArray(copy.footnotes)) {
+      nfBuilderState.footnotes = copy.footnotes;
+    }
+
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+    setVal('nf-title', nfBuilderState.title);
+    setVal('nf-subtitle', nfBuilderState.subtitle);
+    setVal('nf-serving-size', nfBuilderState.servingSize);
+    setVal('nf-storage-en', nfBuilderState.storageEn);
+    setVal('nf-storage-sv', nfBuilderState.storageSv);
+    setVal('nf-footnotes', (nfBuilderState.footnotes || []).join('\n'));
+
+    renderQuickGuideBuilder();
+    renderNutritionTablesBuilder();
+    renderAdminNutritionPreview();
+    markProductFormDirty(true);
+    showAdminToast(`Copied ${copy.tables.length} table(s) from ${src.name}`, 'success');
+  } catch (err) {
+    showAdminToast(err.message || 'Failed to copy tables', 'error');
+  }
+}
+
+async function nfDeleteTable(tIdx) {
+  const confirmed = await adminConfirm({
+    title: `Remove Table #${tIdx + 1}?`,
+    message: 'This will remove the table and all its rows from this product label.',
+    confirmText: 'Remove Table',
+    danger: true
+  });
+  if (!confirmed) return;
   nfBuilderState.tables.splice(tIdx, 1);
   renderNutritionTablesBuilder();
   renderAdminNutritionPreview();
+  markProductFormDirty(true);
+}
+
+function nfDuplicateRow(tIdx, rIdx) {
+  const tbl = nfBuilderState.tables[tIdx];
+  if (!tbl || !tbl.rows[rIdx]) return;
+  const clone = JSON.parse(JSON.stringify(tbl.rows[rIdx]));
+  tbl.rows.splice(rIdx + 1, 0, clone);
+  renderNutritionTablesBuilder();
+  renderAdminNutritionPreview();
+  markProductFormDirty(true);
 }
 
 function nfDuplicateTable(tIdx) {
@@ -1788,6 +2306,9 @@ function renderNutritionTablesBuilder() {
   if (!container || !nfBuilderState) return;
   const tables = nfBuilderState.tables || [];
 
+  const tabCountEl = document.getElementById('studio-nf-tab-count');
+  if (tabCountEl) tabCountEl.textContent = String(tables.length);
+
   if (!tables.length) {
     container.innerHTML = `
       <div class="nf-empty-state">
@@ -1886,6 +2407,7 @@ function renderNutritionTablesBuilder() {
                     <button type="button" class="nf-flag-btn ${row.highlight ? 'active' : ''}" onclick="nfToggleRowFlag(${tIdx}, ${rIdx}, 'highlight')" title="Highlight Row (e.g. Protein)"><i class="fa-solid fa-star"></i></button>
                     <button type="button" class="nf-flag-btn ${row.isEnergy ? 'active' : ''}" onclick="nfToggleRowFlag(${tIdx}, ${rIdx}, 'isEnergy')" title="Energy Row (kJ / kcal split)"><i class="fa-solid fa-bolt"></i></button>
                   </div>
+                  <button type="button" class="btn-move-row" onclick="nfDuplicateRow(${tIdx}, ${rIdx})" title="Duplicate Row"><i class="fa-regular fa-copy"></i></button>
                   <button type="button" class="btn-remove-row" onclick="nfRemoveRow(${tIdx}, ${rIdx})" title="Remove Row"><i class="fa-solid fa-xmark"></i></button>
                 </div>
                 <div class="nf-row-values" style="grid-template-columns: repeat(${cols.length}, minmax(0, 1fr));">
@@ -1987,26 +2509,64 @@ function adminFormatEnergyCell(val) {
 }
 
 function renderAdminNutritionPreview() {
-  const box = document.getElementById('nf-live-preview-box');
-  if (!box) return;
+  const labelBox = document.getElementById('nf-live-preview-box');
+  const usageBox = document.getElementById('usage-live-preview-box');
+  if (!labelBox && !usageBox) return;
+
   const nf = collectNutritionFactsPayload();
-  if (!nf) {
-    box.innerHTML = `<div class="nf-empty-hint" style="padding:18px; text-align:center;">Add a table with at least one named row above to preview the live storefront Nutrition Facts label.</div>`;
-    return;
+  const iconMap = Object.fromEntries(NF_QUICK_ICONS.map(i => [i.key, i.fa]));
+
+  // Render Usage & Allergens live preview pane
+  if (usageBox) {
+    const guideSteps = (nfBuilderState && Array.isArray(nfBuilderState.quickGuide))
+      ? nfBuilderState.quickGuide.filter(g => (g.label || '').trim() || (g.detail || '').trim())
+      : [];
+    const storageEn = (nfBuilderState && nfBuilderState.storageEn) ? nfBuilderState.storageEn.trim() : '';
+    const storageSv = (nfBuilderState && nfBuilderState.storageSv) ? nfBuilderState.storageSv.trim() : '';
+    const allergens = (nfBuilderState && nfBuilderState.allergens) ? nfBuilderState.allergens.trim() : '';
+    const rawUsageEn = document.getElementById('product-usage-en')?.value.trim() || '';
+    const usageEn = (storageEn || storageSv)
+      ? rawUsageEn.split(/\n{2,}/).filter(p => !/^(Storage:|Förvaring:|Keep out of reach of young children\.|Förvaras utom räckhåll för små barn\.)/i.test(p.trim())).join('\n\n').trim()
+      : rawUsageEn;
+
+    const guideHtml = guideSteps.length ? `
+      <div class="usage-quick-guide" style="margin-bottom:12px;">
+        ${guideSteps.map(step => `
+          <div class="usage-guide-card">
+            <div class="usage-guide-icon"><i class="${iconMap[step.icon] || 'fa-regular fa-clock'}"></i></div>
+            ${step.label ? `<div class="usage-guide-label">${escHTML(step.label)}</div>` : ''}
+            ${step.detail ? `<div class="usage-guide-detail">${escHTML(step.detail)}</div>` : ''}
+          </div>
+        `).join('')}
+      </div>
+    ` : '<div class="nf-empty-hint" style="margin-bottom:10px;">Add Quick-Guide steps to show the icon strip here.</div>';
+
+    usageBox.innerHTML = `
+      <div class="usage-preview-card">
+        ${guideHtml}
+        ${usageEn ? `<div class="usage-preview-text">${escHTML(usageEn).slice(0, 260)}${usageEn.length > 260 ? '…' : ''}</div>` : ''}
+        ${(storageEn || storageSv) ? `
+          <div class="usage-preview-storage">
+            <div class="usage-preview-storage-head"><i class="fa-solid fa-box-archive"></i> Storage &amp; Best Before</div>
+            ${storageEn ? `<p>${escHTML(storageEn)}</p>` : ''}
+            ${storageSv ? `<p class="is-sv">${escHTML(storageSv)}</p>` : ''}
+          </div>
+        ` : ''}
+        ${allergens ? `
+          <div class="nf-allergen-box" style="margin-top:10px;">
+            <span class="nf-allergen-tag">Allergens:</span>
+            <span>${escHTML(allergens)}</span>
+          </div>
+        ` : ''}
+      </div>
+    `;
   }
 
-  const iconMap = Object.fromEntries(NF_QUICK_ICONS.map(i => [i.key, i.fa]));
-  const guideHtml = nf.quickGuide && nf.quickGuide.length ? `
-    <div class="usage-quick-guide" style="margin-bottom:14px;">
-      ${nf.quickGuide.map(step => `
-        <div class="usage-guide-card">
-          <div class="usage-guide-icon"><i class="${iconMap[step.icon] || 'fa-regular fa-clock'}"></i></div>
-          ${step.label ? `<div class="usage-guide-label">${escHTML(step.label)}</div>` : ''}
-          ${step.detail ? `<div class="usage-guide-detail">${escHTML(step.detail)}</div>` : ''}
-        </div>
-      `).join('')}
-    </div>
-  ` : '';
+  if (!labelBox) return;
+  if (!nf) {
+    labelBox.innerHTML = `<div class="nf-empty-hint" style="padding:20px; text-align:center;">Add a table in the <strong>Nutrition Tables</strong> tab to preview the live bronze label here.</div>`;
+    return;
+  }
 
   const tablesHtml = nf.tables.map((table, idx) => {
     const cols = table.columns;
@@ -2072,8 +2632,7 @@ function renderAdminNutritionPreview() {
   const hasFooter = Boolean(nf.footnotes.length || nf.caffeineNote || nf.allergens);
   const hasOrigin = Boolean(nf.manufacturer || nf.ean);
 
-  box.innerHTML = `
-    ${guideHtml}
+  labelBox.innerHTML = `
     <div class="nf-label">
       <div class="nf-header">
         <h3 class="nf-title">${escHTML(nf.title)}</h3>
@@ -2438,12 +2997,25 @@ async function saveProduct(e) {
 
   const id = document.getElementById('product-id').value;
   const submitBtn = document.getElementById('product-submit-btn');
+  const topSubmitBtn = document.getElementById('product-submit-top-btn');
+  const nameVal = document.getElementById('product-name')?.value.trim() || '';
+  const catVal = document.getElementById('product-category')?.value || '';
+  if (!nameVal || !catVal) {
+    switchProductEditorTab('basics');
+    showAdminToast('Please enter a Product Name and select a Category first', 'error');
+    (nameVal ? document.getElementById('product-category') : document.getElementById('product-name'))?.focus();
+    return;
+  }
+
   const formData = new FormData();
 
-  formData.append('name', document.getElementById('product-name').value.trim());
-  formData.append('category_id', document.getElementById('product-category').value);
+  formData.append('name', nameVal);
+  formData.append('category_id', catVal);
   formData.append('short_description', document.getElementById('product-short-desc').value.trim());
-  formData.append('description', document.getElementById('product-description').value.trim());
+  formData.append('description', joinBilingualText(
+    document.getElementById('product-description-en')?.value,
+    document.getElementById('product-description-sv')?.value
+  ));
   formData.append('weight', document.getElementById('product-weight').value.trim());
   formData.append('servings', document.getElementById('product-servings').value.trim());
   formData.append('sort_order', document.getElementById('product-order').value);
@@ -2452,8 +3024,14 @@ async function saveProduct(e) {
   formData.append('is_new', document.getElementById('product-new')?.checked ? '1' : '0');
   formData.append('badge_text', document.getElementById('product-badge-text')?.value.trim() || '');
   formData.append('badge_color', sanitizeHexColor(document.getElementById('product-badge-color')?.value, '#10b981'));
-  formData.append('ingredients', document.getElementById('product-ingredients').value.trim());
-  formData.append('usage_instructions', document.getElementById('product-usage').value.trim());
+  formData.append('ingredients', joinBilingualText(
+    document.getElementById('product-ingredients-en')?.value,
+    document.getElementById('product-ingredients-sv')?.value
+  ));
+  formData.append('usage_instructions', joinBilingualText(
+    document.getElementById('product-usage-en')?.value,
+    document.getElementById('product-usage-sv')?.value
+  ));
 
   // Serialize full Nutrition Facts label tables (plus derived flat specs)
   const nfPayload = collectNutritionFactsPayload();
@@ -2526,10 +3104,15 @@ async function saveProduct(e) {
   }
 
   const originalBtnText = submitBtn ? submitBtn.textContent : '';
+  const originalTopText = topSubmitBtn ? topSubmitBtn.innerHTML : '';
   try {
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = orderedNewFiles.length > 0 ? 'Processing Images & Saving...' : 'Saving...';
+      submitBtn.textContent = orderedNewFiles.length > 0 ? 'Uploading & Saving...' : 'Saving...';
+    }
+    if (topSubmitBtn) {
+      topSubmitBtn.disabled = true;
+      topSubmitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
     }
 
     const url = id ? `/api/admin/products/${id}` : '/api/admin/products';
@@ -2537,16 +3120,21 @@ async function saveProduct(e) {
     await fetchMutate(url, { method, body: formData });
 
     invalidateShowroomCache();
+    markProductFormDirty(false);
     showAdminToast(id ? 'Product updated successfully!' : 'Product created successfully!', 'success');
     newProductFiles = [];
-    hideProductForm();
+    hideProductForm(true);
     loadProductsPage(document.getElementById('admin-content'));
   } catch (err) {
     showAdminToast(err.message, 'error');
   } finally {
     if (submitBtn) {
       submitBtn.disabled = false;
-      submitBtn.textContent = originalBtnText || (id ? 'Update Product' : 'Create Product');
+      submitBtn.textContent = originalBtnText || (id ? 'Save changes' : 'Create product');
+    }
+    if (topSubmitBtn) {
+      topSubmitBtn.disabled = false;
+      topSubmitBtn.innerHTML = originalTopText;
     }
   }
 }
@@ -2554,7 +3142,13 @@ async function saveProduct(e) {
 async function deleteProduct(id) {
   const prod = products.find(p => Number(p.id) === Number(id));
   const name = prod ? prod.name : `#${id}`;
-  if (!confirm(`Are you sure you want to delete "${name}"?`)) return;
+  const confirmed = await adminConfirm({
+    title: 'Delete Product',
+    message: `Delete "${name}" permanently? Its images and Nutrition Facts tables will also be removed.`,
+    confirmText: 'Delete Product',
+    danger: true
+  });
+  if (!confirmed) return;
 
   try {
     await fetchMutate(`/api/admin/products/${id}`, { method: 'DELETE' });
@@ -2602,7 +3196,7 @@ async function loadSettingsPage(container) {
                 <input type="text" id="setting-contact_phone" value="${escHTML(settings.contact_phone || '')}" placeholder="Leave blank to hide in showroom footer">
               </div>
             </div>
-            <div class="form-row">
+            <div class="form-row form-row-3">
               <div class="form-group">
                 <label for="setting-instagram">Instagram URL</label>
                 <input type="url" id="setting-instagram" value="${escHTML(settings.instagram && settings.instagram !== '#' ? settings.instagram : '')}" placeholder="https://instagram.com/...">
@@ -2611,8 +3205,13 @@ async function loadSettingsPage(container) {
                 <label for="setting-facebook">Facebook URL</label>
                 <input type="url" id="setting-facebook" value="${escHTML(settings.facebook && settings.facebook !== '#' ? settings.facebook : '')}" placeholder="https://facebook.com/...">
               </div>
+              <div class="form-group">
+                <label for="setting-twitter">X / Twitter URL</label>
+                <input type="url" id="setting-twitter" value="${escHTML(settings.twitter && settings.twitter !== '#' ? settings.twitter : '')}" placeholder="https://x.com/...">
+              </div>
             </div>
-            <div style="display:flex;justify-content:flex-end;padding-top:16px;border-top:1px solid var(--admin-border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;padding-top:16px;border-top:1px solid var(--admin-border);">
+              <span class="form-shortcut-hint"><kbd>Ctrl</kbd> + <kbd>S</kbd> to save</span>
               <button type="submit" class="btn-admin btn-admin-primary" id="settings-submit-btn">Save Settings</button>
             </div>
           </form>
@@ -2627,16 +3226,25 @@ async function loadSettingsPage(container) {
           <form id="password-form" class="admin-form" onsubmit="changePassword(event)">
             <div class="form-group">
               <label for="current-password">Current Password</label>
-              <input type="password" id="current-password" required autocomplete="current-password">
+              <div class="password-input-wrap">
+                <input type="password" id="current-password" required autocomplete="current-password">
+                <button type="button" class="password-toggle-btn" onclick="togglePasswordField('current-password', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
+              </div>
             </div>
             <div class="form-row">
               <div class="form-group">
                 <label for="new-password">New Password (min 8 characters)</label>
-                <input type="password" id="new-password" required minlength="8" autocomplete="new-password">
+                <div class="password-input-wrap">
+                  <input type="password" id="new-password" required minlength="8" autocomplete="new-password">
+                  <button type="button" class="password-toggle-btn" onclick="togglePasswordField('new-password', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
+                </div>
               </div>
               <div class="form-group">
                 <label for="confirm-password">Confirm New Password</label>
-                <input type="password" id="confirm-password" required minlength="8" autocomplete="new-password">
+                <div class="password-input-wrap">
+                  <input type="password" id="confirm-password" required minlength="8" autocomplete="new-password">
+                  <button type="button" class="password-toggle-btn" onclick="togglePasswordField('confirm-password', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
+                </div>
               </div>
             </div>
             <div style="display:flex;justify-content:flex-end;padding-top:16px;border-top:1px solid var(--admin-border);">
@@ -2846,9 +3454,16 @@ async function loadInquiriesPage(container) {
             <span class="admin-count-pill" id="inquiries-total-badge">${allInquiries.length}</span>
             <span class="inquiry-status-pill unread" id="inquiries-unread-badge" style="${unreadCount > 0 ? '' : 'display:none;'}">${unreadCount} Unread</span>
           </div>
-          <button type="button" class="btn-admin btn-admin-secondary" onclick="loadInquiriesPage(document.getElementById('admin-content'))">
-            <i class="fa-solid fa-rotate"></i> Refresh
-          </button>
+          <div style="display:flex; align-items:center; gap:8px;">
+            ${unreadCount > 0 ? `
+              <button type="button" class="btn-admin btn-admin-secondary" id="btn-mark-all-read" onclick="markAllInquiriesRead()">
+                <i class="fa-solid fa-check-double"></i> Mark All Read
+              </button>
+            ` : ''}
+            <button type="button" class="btn-admin btn-admin-secondary" onclick="loadInquiriesPage(document.getElementById('admin-content'))">
+              <i class="fa-solid fa-rotate"></i> Refresh
+            </button>
+          </div>
         </div>
 
         <!-- Filter & Search Toolbar -->
@@ -2984,6 +3599,11 @@ function renderInquiriesList(list) {
           <a href="mailto:${encodeURIComponent(inq.email || '')}?subject=Re:%20Island%20Nutrition%20Inquiry" class="inquiry-contact-link" title="Send email">
             <i class="fa-regular fa-envelope" style="color:var(--admin-accent);"></i> ${escHTML(inq.email)}
           </a>
+          ${inq.email ? `
+            <button type="button" class="inquiry-contact-link inquiry-copy-btn" onclick="copyToClipboard('${escHTML(inq.email)}', 'Email copied')" title="Copy email address">
+              <i class="fa-regular fa-copy"></i> Copy
+            </button>
+          ` : ''}
           ${inq.phone ? `
             <a href="tel:${escHTML(cleanPhone)}" class="inquiry-contact-link" title="Call phone">
               <i class="fa-solid fa-phone" style="color:#10b981;"></i> ${escHTML(inq.phone)}
@@ -3051,10 +3671,30 @@ async function updateInquiryStatus(id, newStatus) {
   }
 }
 
+async function markAllInquiriesRead() {
+  try {
+    await fetchMutate('/api/admin/inquiries/mark-all-read', { method: 'PUT' });
+    allInquiries.forEach(i => { if (i.status === 'unread') i.status = 'read'; });
+    refreshInquiryCountsUI();
+    const btn = document.getElementById('btn-mark-all-read');
+    if (btn) btn.style.display = 'none';
+    showAdminToast('All unread messages marked as read', 'success');
+    filterInquiries();
+  } catch (err) {
+    showAdminToast(err.message, 'error');
+  }
+}
+
 async function deleteInquiry(id) {
   const inq = allInquiries.find(i => Number(i.id) === Number(id));
   const senderName = inq ? inq.name : `#${id}`;
-  if (!confirm(`Are you sure you want to delete inquiry from "${senderName}"?`)) return;
+  const confirmed = await adminConfirm({
+    title: 'Delete Message',
+    message: `Delete the inquiry from "${senderName}" permanently?`,
+    confirmText: 'Delete Message',
+    danger: true
+  });
+  if (!confirmed) return;
 
   try {
     await fetchMutate(`/api/admin/inquiries/${id}`, { method: 'DELETE' });

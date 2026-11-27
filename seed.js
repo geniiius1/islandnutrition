@@ -846,10 +846,12 @@ function parseProductFile(filename) {
   const shortSource = taglines.join(' • ') || enStory[0] || usage.en[0] || baseName;
   const shortDescription = shortSource.length > 180 ? `${shortSource.slice(0, 177)}...` : shortSource;
 
-  // Keep product slug & title matching the .txt header (flavor from txt only)
-  const name = flavor && !baseName.toLowerCase().includes(flavor.toLowerCase())
+  // Keep unique slug per flavor variant, while product name matches the exact ALL-CAPS packaging label (no flavor)
+  const slugName = flavor && !baseName.toLowerCase().includes(flavor.toLowerCase())
     ? `${baseName} ${flavor}`
     : baseName;
+  const normalizedBase = baseName.trim().toUpperCase();
+  const name = normalizedBase === 'GAINER' ? 'X-GAINER' : normalizedBase;
 
   // Append Storage & Best Before from the official wraparound label PNGs to usage instructions
   const enUsageParts = [...(enDirections.length ? enDirections : usage.en)];
@@ -941,6 +943,7 @@ function parseProductFile(filename) {
 
   return {
     name,
+    slug: slugify(slugName),
     flavor: displayFlavor,
     short_description: shortDescription,
     description,
@@ -1022,7 +1025,7 @@ async function seedInitialData(db) {
 
     category.files.forEach((filename, index) => {
       const product = parseProductFile(filename);
-      const prodSlug = slugify(product.name);
+      const prodSlug = product.slug || slugify(product.name);
       const nutritionJson = product.nutrition_facts ? JSON.stringify(product.nutrition_facts) : null;
       const prodResult = db.prepare(`
         INSERT INTO products (

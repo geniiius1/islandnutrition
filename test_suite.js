@@ -92,7 +92,7 @@ async function run() {
 
   const ssrChoco = await request(`/product.html?id=${choco.id}`);
   assert(ssrChoco.status === 200, 'Chocolate Muffin product page returns 200');
-  assert(ssrChoco.text.includes('Whey X3 Chocolate Muffin - Island Nutrition'), 'SSR title uses the Chocolate Muffin product name');
+  assert(ssrChoco.text.includes('WHEY X3 (Chocolate Muffin) - Island Nutrition'), 'SSR title uses uppercase packaging name WHEY X3 with flavor disambiguation');
   assert(ssrChoco.text.includes('application/ld+json'), 'SSR injects Schema.org Product JSON-LD');
 
   const legacySlug = await request('/product.html?slug=whey-x3');
@@ -121,6 +121,15 @@ async function run() {
   assert(caramel && caramel.flavors[0].flavor_name === 'Salted Caramel' && caramel.id !== choco.id, 'Salted Caramel is a separate product');
   assert(vanilla && vanilla.flavors[0].flavor_name === 'Vanilla Swirl' && vanilla.id !== choco.id, 'Vanilla Swirl is a separate product');
   assert(!serverJsHasSharp(), 'Server no longer compresses or re-encodes uploaded photos');
+
+  // Verify ALL 27 products have ALL-CAPS packaging names with zero flavor words inside product.name
+  let badNames = [];
+  for (const p of prodsRes.json) {
+    const flv = String(p.flavor_names || '').trim();
+    if (p.name !== p.name.toUpperCase()) badNames.push(`${p.slug} not uppercase (${p.name})`);
+    if (flv && p.name.toLowerCase().includes(flv.toLowerCase())) badNames.push(`${p.slug} includes flavor (${p.name})`);
+  }
+  assert(badNames.length === 0, `All 27 product names are ALL CAPS without flavor (${badNames.length ? badNames.join(', ') : '27/27 clean'})`);
 
   // Verify ALL 27 products carry structured label metadata (tables, quickGuide, EAN, storage)
   let missingMeta = [];
@@ -230,7 +239,16 @@ async function run() {
   const cookie = (loginRes.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
 
   const adminStats = await request('/api/admin/stats', { headers: { Cookie: cookie } });
-  assert(adminStats.status === 200 && adminStats.json?.products === 27, 'Authenticated /api/admin/stats reports 27 products');
+  assert(
+    adminStats.status === 200 && adminStats.json?.products === 27 && adminStats.json?.nutritionReadyCount === 27,
+    'Authenticated /api/admin/stats reports 27 products and 27/27 nutrition labels ready'
+  );
+
+  const markAllReadRes = await request('/api/admin/inquiries/mark-all-read', {
+    method: 'PUT',
+    headers: { Cookie: cookie }
+  });
+  assert(markAllReadRes.status === 200 && markAllReadRes.json?.success, 'PUT /api/admin/inquiries/mark-all-read marks unread messages read');
 
   const delInq = await request(`/api/admin/inquiries/${goodInquiry.json.id}`, {
     method: 'DELETE',
@@ -330,6 +348,24 @@ async function run() {
         && fetchedUpdated.specs.length === 3,
       'Updated product returns both custom tables with independent styles and 3 synced specs'
     );
+
+    const quickRes = await request(`/api/admin/products/${createdId}/quick`, {
+      method: 'PATCH',
+      headers: { Cookie: cookie },
+      body: { is_hero: 1, is_featured: 1 }
+    });
+    assert(quickRes.status === 200 && quickRes.json?.is_hero === 1 && quickRes.json?.is_featured === 1, 'PATCH /api/admin/products/:id/quick toggles Hero & Featured flags');
+
+    const dupRes = await request(`/api/admin/products/${createdId}/duplicate`, {
+      method: 'POST',
+      headers: { Cookie: cookie }
+    });
+    assert(dupRes.status === 200 && dupRes.json?.id && dupRes.json.id !== createdId, 'POST /api/admin/products/:id/duplicate clones product & tables');
+    if (dupRes.json?.id) {
+      const cloned = (await request(`/api/products/${dupRes.json.id}`)).json;
+      assert(cloned?.nutrition_facts?.tables?.length === 2, 'Duplicated product preserves all custom Nutrition Facts tables');
+      await request(`/api/admin/products/${dupRes.json.id}`, { method: 'DELETE', headers: { Cookie: cookie } });
+    }
 
     const delCustomRes = await request(`/api/admin/products/${createdId}`, {
       method: 'DELETE',

@@ -14,7 +14,7 @@
   <title>Admin Panel - Island Nutrition</title>
   <link rel="icon" type="image/png" href="/assets/images/favicon.png">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="/admin/css/admin.css?v=11.0">
+  <link rel="stylesheet" href="/admin/css/admin.css?v=12.0">
 </head>
 <body>
 
@@ -81,12 +81,15 @@
         </div>
 
         <div class="admin-header-actions">
+          <button type="button" class="btn-admin btn-admin-primary btn-header-add" onclick="quickAddProductFromHeader()" title="Add a new product">
+            <i class="fa-solid fa-plus"></i> <span>New Product</span>
+          </button>
           <button type="button" class="admin-theme-btn" id="admin-theme-btn" aria-label="Switch to light mode" title="Light mode">
             <i class="fa-solid fa-sun"></i>
           </button>
           <span class="admin-who">Signed in as <strong id="admin-username">admin</strong></span>
-          <a href="/" target="_blank" rel="noopener noreferrer" class="btn-admin btn-admin-secondary">
-            View website <i class="fa-solid fa-arrow-up-right-from-square"></i>
+          <a href="/" target="_blank" rel="noopener noreferrer" class="btn-admin btn-admin-secondary btn-header-site">
+            <span>View site</span> <i class="fa-solid fa-arrow-up-right-from-square"></i>
           </a>
         </div>
       </header>
@@ -100,6 +103,23 @@
     </main>
   </div>
 
-  <script src="/admin/js/admin.js?v=11.0"></script>
+  <!-- Sleek Reusable Confirmation Modal -->
+  <div class="modal-overlay" id="admin-confirm-modal" aria-hidden="true">
+    <div class="modal modal-confirm" role="alertdialog" aria-modal="true" aria-labelledby="admin-confirm-title">
+      <div class="modal-header">
+        <h3 class="modal-title" id="admin-confirm-title">Confirm Action</h3>
+        <button type="button" class="modal-close" id="admin-confirm-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="modal-body">
+        <p id="admin-confirm-message" class="confirm-message"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-admin btn-admin-secondary" id="admin-confirm-cancel">Cancel</button>
+        <button type="button" class="btn-admin btn-admin-primary" id="admin-confirm-ok">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/admin/js/admin.js?v=12.0"></script>
 </body>
 </html>

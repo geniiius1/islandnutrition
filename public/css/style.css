@@ -55,9 +55,9 @@
   --card-img-bg: radial-gradient(ellipse 76% 62% at 50% 44%, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.035) 54%, rgba(10, 11, 16, 0.94) 100%), linear-gradient(180deg, #161822 0%, #0d0e14 100%);
   --card-img-inset: inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --card-footer-bg: rgba(0, 0, 0, 0.28);
-  --product-img-shadow: drop-shadow(0 18px 30px rgba(0, 0, 0, 0.65)) drop-shadow(0 4px 12px rgba(0, 0, 0, 0.4)) drop-shadow(0 0 16px rgba(255, 255, 255, 0.06));
-  --product-img-shadow-hover: drop-shadow(0 24px 40px rgba(0, 0, 0, 0.78)) drop-shadow(0 6px 16px rgba(0, 0, 0, 0.5)) drop-shadow(0 0 22px rgba(255, 255, 255, 0.1));
-  --product-pedestal-shadow: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.68) 0%, rgba(0, 0, 0, 0.18) 52%, transparent 74%);
+  --product-img-shadow: none;
+  --product-img-shadow-hover: none;
+  --product-pedestal-shadow: none;
   --gallery-arrow-bg: rgba(15, 16, 22, 0.72);
   --gallery-arrow-color: #ffffff;
   --gallery-arrow-border: rgba(255, 255, 255, 0.16);
@@ -154,12 +154,12 @@
   --btn-primary-shadow: rgba(0, 0, 0, 0.18);
 
   /* Cards & Imagery - Pure Crisp Studio White (Light Mode) */
-  --card-img-bg: linear-gradient(180deg, #ffffff 0%, #ffffff 85%, #fafbfd 100%);
+  --card-img-bg: #ffffff;
   --card-img-inset: none;
   --card-footer-bg: #ffffff;
-  --product-img-shadow: drop-shadow(0 16px 24px rgba(15, 23, 42, 0.13)) drop-shadow(0 4px 10px rgba(15, 23, 42, 0.07)) drop-shadow(0 0 1px rgba(15, 23, 42, 0.09));
-  --product-img-shadow-hover: drop-shadow(0 22px 32px rgba(15, 23, 42, 0.18)) drop-shadow(0 6px 14px rgba(15, 23, 42, 0.09)) drop-shadow(0 0 1px rgba(15, 23, 42, 0.12));
-  --product-pedestal-shadow: radial-gradient(ellipse at center, rgba(15, 23, 42, 0.15) 0%, rgba(15, 23, 42, 0.04) 50%, transparent 72%);
+  --product-img-shadow: none;
+  --product-img-shadow-hover: none;
+  --product-pedestal-shadow: none;
   --gallery-arrow-bg: rgba(255, 255, 255, 0.94);
   --gallery-arrow-color: #09090b;
   --gallery-arrow-border: #e2e8f0;
@@ -1038,7 +1038,7 @@ input, textarea, select {
   min-height: 0;
   object-fit: contain;
   object-position: center center;
-  filter: drop-shadow(0 25px 45px rgba(0, 0, 0, 0.6));
+  filter: none;
   animation: heroProductFloat 6s ease-in-out infinite;
   transition: opacity 0.35s ease;
   user-select: none;
@@ -1054,7 +1054,7 @@ input, textarea, select {
 }
 
 [data-theme="light"] .hero-product-img {
-  filter: drop-shadow(0 20px 35px rgba(15, 23, 42, 0.18)) drop-shadow(0 0 1px rgba(15, 23, 42, 0.08));
+  filter: none;
 }
 
 @keyframes heroProductFloat {
@@ -1069,19 +1069,9 @@ input, textarea, select {
   }
 }
 
-/* Ground Shadow */
+/* Ground Shadow removed for crisp shadow-free presentation */
 .hero-ground-shadow {
-  position: absolute;
-  bottom: 25px;
-  width: 260px;
-  height: 25px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0) 70%);
-  filter: blur(8px);
-  pointer-events: none;
-  z-index: 2;
-  transition: all 0.4s ease;
-  animation: groundShadowPulse 6s ease-in-out infinite;
+  display: none !important;
 }
 
 @keyframes groundShadowPulse {
@@ -1549,22 +1539,10 @@ input, textarea, select {
   box-sizing: border-box;
 }
 
-/* 3D Studio Pedestal / Ground Contact Shadow */
+/* Pedestal shadow disabled for crisp shadow-free product presentation */
 .category-card-image::after,
 .product-card-image::after {
-  content: '';
-  position: absolute;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 52%;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--product-pedestal-shadow);
-  filter: blur(5px);
-  pointer-events: none;
-  z-index: 1;
-  transition: transform var(--duration-normal) var(--ease-out), opacity var(--duration-normal) var(--ease-out), filter var(--duration-normal) var(--ease-out);
+  display: none !important;
 }
 
 .category-card:hover .category-card-image::after,
@@ -1788,6 +1766,8 @@ input, textarea, select {
   font-family: var(--font-heading);
   font-size: 1rem;
   font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
   margin-bottom: 0;
   color: var(--text-primary);
   line-height: 1.3;
@@ -2020,18 +2000,7 @@ input, textarea, select {
 }
 
 .product-gallery-main::after {
-  content: '';
-  position: absolute;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 52%;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--product-pedestal-shadow);
-  filter: blur(7px);
-  pointer-events: none;
-  z-index: 1;
+  display: none !important;
 }
 
 .product-gallery-stage {
@@ -2182,6 +2151,8 @@ input, textarea, select {
   font-family: var(--font-heading);
   font-size: clamp(1.8rem, 3vw, 2.5rem);
   font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
   line-height: 1.15;
   margin-bottom: var(--space-4);
 }
@@ -6067,6 +6038,7 @@ select.inquiry-input option {
 .search-row-title {
   font-size: 0.88rem;
   font-weight: 600;
+  text-transform: uppercase;
   color: #ffffff;
   white-space: nowrap;
   overflow: hidden;

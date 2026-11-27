@@ -308,7 +308,7 @@ function initNavSearch() {
   }
 
   function renderProductRow(p) {
-    const img = p.primary_image ? `${escHTML(p.primary_image)}?v=11.0` : '/assets/images/island-logo-white.png';
+    const img = p.primary_image ? `${escHTML(p.primary_image)}?v=12.0` : '/assets/images/island-logo-white.png';
     const spec = p.flavor_name ? `${p.flavor_name} • ${p.weight || ''}` : (p.weight || '');
     const flavorParam = (p.is_flavor_variant && p.flavor_index !== undefined)
       ? `&flavor=${encodeURIComponent(p.flavor_index)}`
@@ -785,7 +785,7 @@ function renderProductCardHtml(product, i = 0) {
       ${flavorBadgeHtml}
       <div class="product-card-image">
         ${product.primary_image
-          ? `<img src="${escHTML(product.primary_image)}?v=11.0" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
+          ? `<img src="${escHTML(product.primary_image)}?v=12.0" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
           : `<div class="no-image"><i class="fa-solid fa-box"></i></div>`
         }
       </div>
@@ -1047,7 +1047,7 @@ async function loadProductDetail() {
     if (initialImgIndex < 0) initialImgIndex = 0;
     const primaryImage = sortedImages[initialImgIndex] || null;
 
-    window.__productImages = sortedImages.map(img => `${img.image_path}?v=11.0`);
+    window.__productImages = sortedImages.map(img => `${img.image_path}?v=12.0`);
     window.__productImageScales = sortedImages.map(img => clampImageScale(img.display_scale));
     window.__galleryIndex = initialImgIndex;
 
@@ -1072,7 +1072,7 @@ async function loadProductDetail() {
             ` : ''}
             <div class="product-gallery-stage">
               <img id="main-product-image"
-                src="${primaryImage ? `${escHTML(primaryImage.image_path)}?v=11.0` : '/assets/images/island-logo-white.png'}"
+                src="${primaryImage ? `${escHTML(primaryImage.image_path)}?v=12.0` : '/assets/images/island-logo-white.png'}"
                 alt="${escHTML(product.name)}"
                 style="--img-scale:${window.__productImageScales[initialImgIndex] || 1}">
             </div>
@@ -1087,7 +1087,7 @@ async function loadProductDetail() {
               ${sortedImages.map((img, i) => `
                 <button type="button" class="product-gallery-thumb ${i === initialImgIndex ? 'active' : ''}"
                      onclick="galleryGoTo(${i})" aria-label="View product image ${i + 1}">
-                  <img src="${escHTML(img.image_path)}?v=11.0" alt="${escHTML(product.name)} view ${i + 1}">
+                  <img src="${escHTML(img.image_path)}?v=12.0" alt="${escHTML(product.name)} view ${i + 1}">
                 </button>
               `).join('')}
             </div>
@@ -1988,7 +1988,7 @@ async function initHeroSlider() {
       }
 
       if (productImg && p.primary_image) {
-        productImg.src = `${p.primary_image}?v=11.0`;
+        productImg.src = `${p.primary_image}?v=12.0`;
         productImg.alt = p.name;
         productImg.style.setProperty('--img-scale', String(imageScaleForPath(p.images, p.primary_image)));
         productImg.classList.toggle('hero-img--giant', isHeavyProduct(p));
@@ -2104,7 +2104,7 @@ async function initHeroSlider() {
     const nextProd = products[(idx + 1) % products.length];
     if (nextProd && nextProd.primary_image) {
       const img = new Image();
-      img.src = `${nextProd.primary_image}?v=11.0`;
+      img.src = `${nextProd.primary_image}?v=12.0`;
     }
   }
 
