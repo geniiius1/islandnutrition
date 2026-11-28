@@ -5,3 +5,5 @@ data/*.sqlite.tmp
 *.log
 .DS_Store
 Thumbs.db
+*.mov
+gym.mov

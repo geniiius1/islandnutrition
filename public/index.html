@@ -27,13 +27,14 @@
   <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
   <!-- Google Fonts loaded directly in parallel -->
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap">
-  <!-- Preload Slide 1 hero product image for instant zero-CLS first paint -->
-  <link rel="preload" href="/uploads/product_whey-x3-chocolate-muffin.png?v=15.0" as="image" type="image/png" fetchpriority="high">
+  <!-- Preload Slide 1 hero product image and video poster for instant zero-CLS first paint -->
+  <link rel="preload" href="/assets/video/hero-gym-poster.webp?v=16.0" as="image" type="image/webp" fetchpriority="high">
+  <link rel="preload" href="/uploads/product_whey-x3-chocolate-muffin.png?v=16.0" as="image" type="image/png" fetchpriority="high">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></noscript>
-  <link rel="stylesheet" href="/css/style.css?v=15.0">
+  <link rel="stylesheet" href="/css/style.css?v=16.0">
 </head>
-<body>
+<body class="home-video-hero">
 
   <!-- Navigation -->
   <nav class="navbar" id="navbar">
@@ -71,9 +72,32 @@
     </div>
   </nav>
 
-  <!-- Hero Section (Flagship Showcase Slider) -->
-  <section class="hero flagship-hero" id="hero">
+  <!-- Hero Section (Flagship Showcase Slider + Cinematic Video Backdrop) -->
+  <section class="hero flagship-hero hero--has-video" id="hero">
     <div class="hero-bg">
+      <div class="hero-video-layer" aria-hidden="true">
+        <img
+          src="/assets/video/hero-gym-poster.webp?v=16.0"
+          alt=""
+          class="hero-video-poster"
+          width="1920"
+          height="1080"
+          fetchpriority="high"
+        >
+        <video
+          id="hero-bg-video"
+          class="hero-bg-video"
+          autoplay
+          muted
+          loop
+          playsinline
+          preload="metadata"
+          poster="/assets/video/hero-gym-poster.webp?v=16.0"
+          data-src-desktop-mp4="/assets/video/hero-gym-desktop.mp4?v=16.0"
+          data-src-mobile-mp4="/assets/video/hero-gym-mobile.mp4?v=16.0"
+        ></video>
+        <div class="hero-video-scrim"></div>
+      </div>
       <div class="hero-orb hero-orb-1"></div>
       <div class="hero-orb hero-orb-2"></div>
       <div class="hero-orb hero-orb-3"></div>
@@ -171,6 +195,18 @@
         </div>
       </div>
     </div>
+
+    <!-- Ambient Video Playback Toggle -->
+    <button
+      type="button"
+      class="hero-video-toggle"
+      id="hero-video-toggle"
+      aria-label="Pause background video"
+      aria-pressed="false"
+      title="Pause background video"
+    >
+      <i class="fa-solid fa-pause" aria-hidden="true"></i>
+    </button>
 
     <!-- Scroll Indicator -->
     <div class="hero-scroll-indicator">
@@ -376,9 +412,10 @@
   <!-- Back to Top -->
   <button class="back-to-top" aria-label="Back to top"><i class="fa-solid fa-arrow-up"></i></button>
 
-  <script src="/js/app.js?v=15.0"></script>
+  <script src="/js/app.js?v=16.0"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
+      initHeroBackgroundVideo();
       initHeroSlider();
       loadFeaturedProducts();
     });

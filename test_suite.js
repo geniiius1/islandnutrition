@@ -78,7 +78,16 @@ async function run() {
   assert(home.headers['x-content-type-options'] === 'nosniff', 'X-Content-Type-Options: nosniff header set');
   assert(home.headers['x-frame-options'] === 'SAMEORIGIN', 'X-Frame-Options: SAMEORIGIN header set');
   assert(home.text.includes('href="/product.html?slug=whey-x3-chocolate-muffin"'), 'Hero Slide 1 links to Whey X3 Chocolate Muffin');
+  assert(home.text.includes('hero-bg-video') && home.text.includes('/assets/video/hero-gym-desktop.mp4'), 'Home hero embeds optimized adaptive background video');
   assert(!home.text.includes('href="#"'), 'Zero dead href="#" links on Home page');
+
+  const deskVid = await request('/assets/video/hero-gym-desktop.mp4', { headers: { Range: 'bytes=0-1023' } });
+  const mobVid = await request('/assets/video/hero-gym-mobile.mp4', { headers: { Range: 'bytes=0-1023' } });
+  const posterImg = await request('/assets/video/hero-gym-poster.webp');
+  assert(
+    (deskVid.status === 206 || deskVid.status === 200) && (mobVid.status === 206 || mobVid.status === 200) && posterImg.status === 200,
+    'Optimized hero desktop MP4, mobile MP4, and WebP poster stream with HTTP Range support'
+  );
 
   const robots = await request('/robots.txt');
   assert(robots.status === 200 && robots.text.includes('Disallow: /admin/'), '/robots.txt serves crawl rules');

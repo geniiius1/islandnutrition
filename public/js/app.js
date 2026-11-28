@@ -2143,3 +2143,139 @@ async function initHeroSlider() {
   preloadNextSlide(0);
   startProgressBar();
 }
+
+// ===== HERO BACKGROUND VIDEO (Adaptive 1080p/720p, Zero-Flash, Battery-Aware) =====
+function initHeroBackgroundVideo() {
+  const video = document.getElementById('hero-bg-video');
+  const hero = document.getElementById('hero');
+  const toggleBtn = document.getElementById('hero-video-toggle');
+  if (!video || !hero) return;
+
+  const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const saveData = Boolean(navigator.connection && navigator.connection.saveData);
+  const isMobileViewport = window.innerWidth <= 768;
+
+  const desktopWebm = video.getAttribute('data-src-desktop-webm') || '';
+  const desktopMp4 = video.getAttribute('data-src-desktop-mp4') || '';
+  const mobileMp4 = video.getAttribute('data-src-mobile-mp4') || desktopMp4;
+
+  let userPaused = prefersReducedMotion;
+  let sourceLoaded = false;
+
+  function updateToggleUI(isPlaying) {
+    if (!toggleBtn) return;
+    toggleBtn.setAttribute('aria-pressed', isPlaying ? 'false' : 'true');
+    toggleBtn.setAttribute('aria-label', isPlaying ? 'Pause background video' : 'Play background video');
+    toggleBtn.setAttribute('title', isPlaying ? 'Pause background video' : 'Play background video');
+    toggleBtn.innerHTML = isPlaying
+      ? '<i class="fa-solid fa-pause" aria-hidden="true"></i>'
+      : '<i class="fa-solid fa-play" aria-hidden="true"></i>';
+  }
+
+  function loadAdaptiveSource() {
+    if (sourceLoaded) return;
+    sourceLoaded = true;
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+
+    const canPlayWebm = Boolean(
+      desktopWebm &&
+      typeof video.canPlayType === 'function' &&
+      video.canPlayType('video/webm; codecs="vp9"') !== ''
+    );
+
+    const primarySrc = (isMobileViewport || saveData)
+      ? mobileMp4
+      : (canPlayWebm ? desktopWebm : desktopMp4);
+    const fallbackSrc = (isMobileViewport || saveData) ? desktopMp4 : desktopMp4;
+
+    if (primarySrc) {
+      video.src = primarySrc;
+      video.addEventListener('error', () => {
+        if (fallbackSrc && video.getAttribute('data-fallback-tried') !== '1' && primarySrc !== fallbackSrc) {
+          video.setAttribute('data-fallback-tried', '1');
+          video.src = fallbackSrc;
+          video.load();
+          if (!userPaused) video.play().catch(() => {});
+        }
+      });
+      video.load();
+    }
+  }
+
+  function revealVideo() {
+    video.classList.add('is-ready');
+  }
+
+  video.addEventListener('playing', () => {
+    revealVideo();
+    updateToggleUI(true);
+  });
+  video.addEventListener('loadeddata', () => {
+    if (!video.paused) revealVideo();
+  });
+  video.addEventListener('pause', () => {
+    updateToggleUI(false);
+  });
+
+  function safePlay() {
+    if (userPaused) return;
+    loadAdaptiveSource();
+    const p = video.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {
+        // Autoplay blocked (e.g., iOS Low Power Mode) — poster remains crisp
+        updateToggleUI(false);
+      });
+    }
+  }
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener('click', () => {
+      if (video.paused) {
+        userPaused = false;
+        loadAdaptiveSource();
+        video.play().then(() => {
+          revealVideo();
+          updateToggleUI(true);
+        }).catch(() => {});
+      } else {
+        userPaused = true;
+        video.pause();
+        updateToggleUI(false);
+      }
+    });
+  }
+
+  if (prefersReducedMotion) {
+    updateToggleUI(false);
+  } else {
+    safePlay();
+  }
+
+  // Pause automatically when hero leaves viewport (saves GPU/battery while browsing)
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      if (entry.isIntersecting && !document.hidden && !userPaused) {
+        safePlay();
+      } else if (!entry.isIntersecting && !video.paused) {
+        video.pause();
+      }
+    }, { threshold: 0.1 });
+    observer.observe(hero);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (!video.paused) video.pause();
+    } else if (!userPaused) {
+      const rect = hero.getBoundingClientRect();
+      if (rect.bottom > 0 && rect.top < window.innerHeight) {
+        safePlay();
+      }
+    }
+  });
+}
