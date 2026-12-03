@@ -190,6 +190,25 @@ function initNavbar() {
 }
 
 // ===== DYNAMIC SITE SETTINGS (Footer & Contact Wiring) =====
+function parseInstagramSetting(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  let val = raw.trim();
+  if (!val || val === '#') return null;
+
+  const urlMatch = val.match(/^https?:\/\/(?:www\.)?instagram\.com\/([^/?#]+)/i);
+  if (urlMatch && urlMatch[1]) {
+    val = urlMatch[1];
+  }
+  val = val.replace(/^@+/, '').replace(/\/+$/, '').trim();
+  if (!val || !/^[A-Za-z0-9._]{1,60}$/.test(val)) return null;
+
+  return {
+    username: val,
+    handle: `@${val}`,
+    url: `https://www.instagram.com/${encodeURIComponent(val)}/`
+  };
+}
+
 async function initSiteSettings() {
   try {
     const settings = await api('/api/settings');
@@ -203,29 +222,30 @@ async function initSiteSettings() {
 
     const email = (settings.contact_email && settings.contact_email !== 'info@islandnutrition.com')
       ? settings.contact_email.trim()
-      : 'info@island-nutrition.co';
+      : (settings.contact_email === '' ? '' : 'info@island-nutrition.co');
     const phone = (settings.contact_phone && settings.contact_phone !== '+1 (555) 123-4567')
       ? settings.contact_phone.trim()
       : '';
 
+    const ig = parseInstagramSetting(settings.instagram);
     const isValidSocialUrl = (u) => u && u !== '#' && /^https?:\/\//i.test(u.trim());
 
     document.querySelectorAll('.footer-col ul').forEach(ul => {
       const items = [];
-      if (isValidSocialUrl(settings.instagram)) {
-        items.push(`<li><a href="${escHTML(settings.instagram.trim())}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-instagram" style="margin-right:6px;"></i>Instagram</a></li>`);
-      }
-      if (isValidSocialUrl(settings.facebook)) {
-        items.push(`<li><a href="${escHTML(settings.facebook.trim())}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-facebook" style="margin-right:6px;"></i>Facebook</a></li>`);
-      }
-      if (isValidSocialUrl(settings.twitter)) {
-        items.push(`<li><a href="${escHTML(settings.twitter.trim())}" target="_blank" rel="noopener noreferrer"><i class="fa-brands fa-x-twitter" style="margin-right:6px;"></i>X / Twitter</a></li>`);
+      if (ig) {
+        items.push(`<li><a href="${escHTML(ig.url)}" target="_blank" rel="noopener noreferrer" class="footer-social-link"><i class="fa-brands fa-instagram" aria-hidden="true"></i> <span>${escHTML(ig.handle)}</span></a></li>`);
       }
       if (email) {
         items.push(`<li><a href="mailto:${escHTML(email)}">${escHTML(email)}</a></li>`);
       }
       if (phone) {
         items.push(`<li><a href="tel:${escHTML(phone.replace(/\s+/g, ''))}">${escHTML(phone)}</a></li>`);
+      }
+      if (isValidSocialUrl(settings.facebook)) {
+        items.push(`<li><a href="${escHTML(settings.facebook.trim())}" target="_blank" rel="noopener noreferrer" class="footer-social-link"><i class="fa-brands fa-facebook" aria-hidden="true"></i> <span>Facebook</span></a></li>`);
+      }
+      if (isValidSocialUrl(settings.twitter)) {
+        items.push(`<li><a href="${escHTML(settings.twitter.trim())}" target="_blank" rel="noopener noreferrer" class="footer-social-link"><i class="fa-brands fa-x-twitter" aria-hidden="true"></i> <span>X / Twitter</span></a></li>`);
       }
       items.push(`<li><a href="/contact.html">Wholesale &amp; Inquiries</a></li>`);
       ul.innerHTML = items.join('');
@@ -2148,29 +2168,18 @@ async function initHeroSlider() {
 function initHeroBackgroundVideo() {
   const video = document.getElementById('hero-bg-video');
   const hero = document.getElementById('hero');
-  const toggleBtn = document.getElementById('hero-video-toggle');
   if (!video || !hero) return;
 
   const prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (prefersReducedMotion) return;
+
   const saveData = Boolean(navigator.connection && navigator.connection.saveData);
   const isMobileViewport = window.innerWidth <= 768;
 
-  const desktopWebm = video.getAttribute('data-src-desktop-webm') || '';
   const desktopMp4 = video.getAttribute('data-src-desktop-mp4') || '';
   const mobileMp4 = video.getAttribute('data-src-mobile-mp4') || desktopMp4;
 
-  let userPaused = prefersReducedMotion;
   let sourceLoaded = false;
-
-  function updateToggleUI(isPlaying) {
-    if (!toggleBtn) return;
-    toggleBtn.setAttribute('aria-pressed', isPlaying ? 'false' : 'true');
-    toggleBtn.setAttribute('aria-label', isPlaying ? 'Pause background video' : 'Play background video');
-    toggleBtn.setAttribute('title', isPlaying ? 'Pause background video' : 'Play background video');
-    toggleBtn.innerHTML = isPlaying
-      ? '<i class="fa-solid fa-pause" aria-hidden="true"></i>'
-      : '<i class="fa-solid fa-play" aria-hidden="true"></i>';
-  }
 
   function loadAdaptiveSource() {
     if (sourceLoaded) return;
@@ -2179,25 +2188,15 @@ function initHeroBackgroundVideo() {
     video.defaultMuted = true;
     video.playsInline = true;
 
-    const canPlayWebm = Boolean(
-      desktopWebm &&
-      typeof video.canPlayType === 'function' &&
-      video.canPlayType('video/webm; codecs="vp9"') !== ''
-    );
-
-    const primarySrc = (isMobileViewport || saveData)
-      ? mobileMp4
-      : (canPlayWebm ? desktopWebm : desktopMp4);
-    const fallbackSrc = (isMobileViewport || saveData) ? desktopMp4 : desktopMp4;
-
+    const primarySrc = (isMobileViewport || saveData) ? mobileMp4 : desktopMp4;
     if (primarySrc) {
       video.src = primarySrc;
       video.addEventListener('error', () => {
-        if (fallbackSrc && video.getAttribute('data-fallback-tried') !== '1' && primarySrc !== fallbackSrc) {
+        if (desktopMp4 && video.getAttribute('data-fallback-tried') !== '1' && primarySrc !== desktopMp4) {
           video.setAttribute('data-fallback-tried', '1');
-          video.src = fallbackSrc;
+          video.src = desktopMp4;
           video.load();
-          if (!userPaused) video.play().catch(() => {});
+          video.play().catch(() => {});
         }
       });
       video.load();
@@ -2208,58 +2207,27 @@ function initHeroBackgroundVideo() {
     video.classList.add('is-ready');
   }
 
-  video.addEventListener('playing', () => {
-    revealVideo();
-    updateToggleUI(true);
-  });
+  video.addEventListener('playing', revealVideo);
   video.addEventListener('loadeddata', () => {
     if (!video.paused) revealVideo();
   });
-  video.addEventListener('pause', () => {
-    updateToggleUI(false);
-  });
 
   function safePlay() {
-    if (userPaused) return;
     loadAdaptiveSource();
     const p = video.play();
     if (p && typeof p.catch === 'function') {
-      p.catch(() => {
-        // Autoplay blocked (e.g., iOS Low Power Mode) — poster remains crisp
-        updateToggleUI(false);
-      });
+      p.catch(() => {});
     }
   }
 
-  if (toggleBtn) {
-    toggleBtn.addEventListener('click', () => {
-      if (video.paused) {
-        userPaused = false;
-        loadAdaptiveSource();
-        video.play().then(() => {
-          revealVideo();
-          updateToggleUI(true);
-        }).catch(() => {});
-      } else {
-        userPaused = true;
-        video.pause();
-        updateToggleUI(false);
-      }
-    });
-  }
-
-  if (prefersReducedMotion) {
-    updateToggleUI(false);
-  } else {
-    safePlay();
-  }
+  safePlay();
 
   // Pause automatically when hero leaves viewport (saves GPU/battery while browsing)
   if ('IntersectionObserver' in window) {
     const observer = new IntersectionObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      if (entry.isIntersecting && !document.hidden && !userPaused) {
+      if (entry.isIntersecting && !document.hidden) {
         safePlay();
       } else if (!entry.isIntersecting && !video.paused) {
         video.pause();
@@ -2271,7 +2239,7 @@ function initHeroBackgroundVideo() {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       if (!video.paused) video.pause();
-    } else if (!userPaused) {
+    } else {
       const rect = hero.getBoundingClientRect();
       if (rect.bottom > 0 && rect.top < window.innerHeight) {
         safePlay();

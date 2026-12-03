@@ -3182,6 +3182,7 @@ async function loadSettingsPage(container) {
               <div class="form-group">
                 <label for="setting-contact_email">Contact Email</label>
                 <input type="email" id="setting-contact_email" value="${escHTML(settings.contact_email || '')}" placeholder="info@island-nutrition.co">
+                <small style="display:block;margin-top:4px;opacity:0.7;font-size:0.76rem;">Shown beneath Instagram under Connect in the website footer.</small>
               </div>
               <div class="form-group">
                 <label for="setting-contact_phone">Contact Phone</label>
@@ -3190,8 +3191,9 @@ async function loadSettingsPage(container) {
             </div>
             <div class="form-row form-row-3">
               <div class="form-group">
-                <label for="setting-instagram">Instagram URL</label>
-                <input type="url" id="setting-instagram" value="${escHTML(settings.instagram && settings.instagram !== '#' ? settings.instagram : '')}" placeholder="https://instagram.com/...">
+                <label for="setting-instagram"><i class="fa-brands fa-instagram" style="margin-right:5px;"></i>Instagram Username</label>
+                <input type="text" id="setting-instagram" value="${escHTML(formatInstagramHandleForAdmin(settings.instagram))}" placeholder="@island_nutrition">
+                <small style="display:block;margin-top:4px;opacity:0.7;font-size:0.76rem;">Enter a handle like @island_nutrition or a full Instagram link.</small>
               </div>
               <div class="form-group">
                 <label for="setting-facebook">Facebook URL</label>
@@ -3251,6 +3253,16 @@ async function loadSettingsPage(container) {
   }
 }
 
+function formatInstagramHandleForAdmin(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let val = raw.trim();
+  if (!val || val === '#') return '';
+  const urlMatch = val.match(/^https?:\/\/(?:www\.)?instagram\.com\/([^/?#]+)/i);
+  if (urlMatch && urlMatch[1]) val = urlMatch[1];
+  val = val.replace(/^@+/, '').replace(/\/+$/, '').trim();
+  return val ? `@${val}` : '';
+}
+
 async function saveSettings(e) {
   e.preventDefault();
   const submitBtn = document.getElementById('settings-submit-btn');
@@ -3259,6 +3271,11 @@ async function saveSettings(e) {
     const key = input.id.replace('setting-', '');
     settings[key] = input.value.trim();
   });
+  if (settings.instagram) {
+    settings.instagram = formatInstagramHandleForAdmin(settings.instagram);
+    const igInput = document.getElementById('setting-instagram');
+    if (igInput) igInput.value = settings.instagram;
+  }
 
   try {
     if (submitBtn) {

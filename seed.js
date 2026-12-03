@@ -175,6 +175,7 @@ const LABEL_METADATA = {
     tableStyle: 'grid',
     tableHeadingSv: 'NÄRINGSVÄRDE',
     activeHeadingSv: 'AKTIVA ÄMNEN',
+    allergensOverride: 'Contains MILK.',
     storage: STORAGE_GAINER,
     quickGuide: [
       { icon: 'scoop', label: '1 PORTION', detail: '4 SCOOPS (200 g)' },
@@ -189,6 +190,7 @@ const LABEL_METADATA = {
     tableStyle: 'grid',
     tableHeadingSv: 'NÄRINGSVÄRDE',
     activeHeadingSv: 'AKTIVA ÄMNEN',
+    allergensOverride: 'Contains MILK.',
     storage: STORAGE_GAINER,
     quickGuide: [
       { icon: 'scoop', label: '1 PORTION', detail: '4 SCOOPS (200 g)' },
@@ -203,6 +205,7 @@ const LABEL_METADATA = {
     tableStyle: 'grid',
     tableHeadingSv: 'NÄRINGSVÄRDE',
     activeHeadingSv: 'AKTIVA ÄMNEN',
+    allergensOverride: 'Contains MILK.',
     storage: STORAGE_GAINER,
     quickGuide: [
       { icon: 'scoop', label: '1 PORTION', detail: '4 SCOOPS (200 g)' },
@@ -922,7 +925,24 @@ function parseProductFile(filename) {
     if (cafMatch) caffeineNote = cafMatch[0].trim();
   }
 
-  const allergens = extractAllergens(ingredientsEn);
+  const allergens = labelMeta.allergensOverride !== undefined
+    ? labelMeta.allergensOverride
+    : extractAllergens(ingredientsEn);
+
+  if (/^PWOX7_/i.test(filename)) {
+    tables.forEach(t => {
+      (t.rows || []).forEach(r => {
+        if (/vitamin\s*b6/i.test(r.name || '') && Array.isArray(r.values)) {
+          r.values = r.values.map(v => v === '54%' ? '108%' : v);
+        }
+      });
+    });
+    specs.forEach(s => {
+      if (/vitamin\s*b6/i.test(s.name || '')) {
+        s.value = String(s.value || '').replace(/\b54%/g, '108%');
+      }
+    });
+  }
 
   const nutrition_facts = tables.length ? {
     title: 'Nutrition Facts',

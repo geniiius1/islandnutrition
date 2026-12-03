@@ -1585,6 +1585,16 @@ app.get('/api/settings', (req, res) => {
   res.json(settings);
 });
 
+function normalizeInstagramSetting(raw) {
+  if (raw === null || raw === undefined) return '';
+  let val = String(raw).trim();
+  if (!val || val === '#') return '';
+  const urlMatch = val.match(/^https?:\/\/(?:www\.)?instagram\.com\/([^/?#]+)/i);
+  if (urlMatch && urlMatch[1]) val = urlMatch[1];
+  val = val.replace(/^@+/, '').replace(/\/+$/, '').trim();
+  return val ? `@${val}` : '';
+}
+
 app.put('/api/admin/settings', requireAuth, (req, res) => {
   const allowedKeys = new Set([
     'site_name', 'site_tagline', 'site_description',
@@ -1594,7 +1604,10 @@ app.put('/api/admin/settings', requireAuth, (req, res) => {
   const transaction = db.transaction((settings) => {
     Object.entries(settings || {}).forEach(([key, value]) => {
       if (allowedKeys.has(key)) {
-        upsert.run(key, value === null || value === undefined ? '' : String(value).trim());
+        const cleanVal = key === 'instagram'
+          ? normalizeInstagramSetting(value)
+          : (value === null || value === undefined ? '' : String(value).trim());
+        upsert.run(key, cleanVal);
       }
     });
   });
@@ -1788,7 +1801,7 @@ async function startServer() {
     site_description: 'Quality supplements crafted in Sweden for peak performance. Fuel your paradise with lab-tested, Halal-suitable sports nutrition.',
     contact_email: 'info@island-nutrition.co',
     contact_phone: '',
-    instagram: '',
+    instagram: '@island_nutrition',
     facebook: '',
     twitter: ''
   };

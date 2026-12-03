@@ -79,6 +79,8 @@ async function run() {
   assert(home.headers['x-frame-options'] === 'SAMEORIGIN', 'X-Frame-Options: SAMEORIGIN header set');
   assert(home.text.includes('href="/product.html?slug=whey-x3-chocolate-muffin"'), 'Hero Slide 1 links to Whey X3 Chocolate Muffin');
   assert(home.text.includes('hero-bg-video') && home.text.includes('/assets/video/hero-gym-desktop.mp4'), 'Home hero embeds optimized adaptive background video');
+  assert(!home.text.includes('hero-video-toggle'), 'Hero video has zero play/pause toggle button');
+  assert(home.text.includes('https://www.instagram.com/island_nutrition/') && home.text.includes('@island_nutrition'), 'Footer includes @island_nutrition Instagram link above email');
   assert(!home.text.includes('href="#"'), 'Zero dead href="#" links on Home page');
 
   const deskVid = await request('/assets/video/hero-gym-desktop.mp4', { headers: { Range: 'bytes=0-1023' } });
@@ -165,8 +167,25 @@ async function run() {
   const amino = (await request('/api/products/amino-electrolytes-pineapple')).json;
   assert(amino && amino.name === 'AMINO ELECTROLYTES EAA & BCAA', 'Amino Electrolytes is named AMINO ELECTROLYTES EAA & BCAA');
   const gainer = (await request('/api/products/gainer-chocolate')).json;
+  const gainerStraw = (await request('/api/products/gainer-strawberry-raspberry')).json;
+  const gainerVan = (await request('/api/products/gainer-vanilla-pear')).json;
   assert(gainer && gainer.nutrition_facts && gainer.nutrition_facts.tables.length === 2, 'Gainer Chocolate returns both Nutritional Values and Active Ingredients tables');
   assert(gainer.nutrition_facts.tableStyle === 'grid', 'Gainer Chocolate preserves bordered grid label table design');
+  assert(
+    [gainer, gainerStraw, gainerVan].every(g => g?.nutrition_facts?.allergens === 'Contains MILK.' && !/gluten/i.test(g?.nutrition_facts?.allergens || '')),
+    'All 3 Gainer products list ONLY "Contains MILK." in Nutrition Facts allergens (no Gluten)'
+  );
+  const pwoTrop = (await request('/api/products/pwo-x7-tropical')).json;
+  const pwoWater = (await request('/api/products/pwo-x7-watermelon')).json;
+  const getPwoB6Dri = (p) => {
+    const row = p?.nutrition_facts?.tables?.[0]?.rows?.find(r => /vitamin\s*b6/i.test(r.name || ''));
+    return row && Array.isArray(row.values) ? row.values[row.values.length - 1] : null;
+  };
+  assert(
+    getPwoB6Dri(pwoTrop) === '108%' && getPwoB6Dri(pwoWater) === '108%'
+      && !JSON.stringify(pwoTrop.specs).includes('54%') && !JSON.stringify(pwoWater.specs).includes('54%'),
+    'Both PWO X7 products report Vitamin B6 % DRI/NRV as 108% (updated from 54%)'
+  );
   const xshred = (await request('/api/products/x-shred')).json;
   assert(xshred && xshred.specs.length === 10, `X-Shred imports all 10 active ingredients including vitamins/minerals (got ${xshred?.specs?.length})`);
   assert(xshred && xshred.flavors[0] && xshred.flavors[0].flavor_name === 'Ice Tea Lime', 'X-Shred flavor matches printed label (Ice Tea Lime)');
@@ -275,7 +294,7 @@ async function run() {
   // 5. Site Settings, Customer Inquiries & Admin Protection
   console.log('\n[5] Inquiries, Site Settings & Admin CMS Round-Trip');
   const settings = (await request('/api/settings')).json;
-  assert(settings.contact_email === 'info@island-nutrition.co' && settings.instagram === '', 'Site settings have clean email and zero placeholder "#" links');
+  assert(settings.contact_email === 'info@island-nutrition.co' && settings.instagram === '@island_nutrition', 'Site settings have clean email and @island_nutrition Instagram handle');
 
   const unauthAdminHtml = await request('/admin/index.html');
   assert(unauthAdminHtml.status === 302 && unauthAdminHtml.headers.location === '/admin/login.html', 'Unauthenticated /admin/index.html redirects to /admin/login.html');
@@ -314,6 +333,23 @@ async function run() {
     headers: { Cookie: cookie }
   });
   assert(markAllReadRes.status === 200 && markAllReadRes.json?.success, 'PUT /api/admin/inquiries/mark-all-read marks unread messages read');
+
+  // Verify Admin can update contact_email and instagram username (normalizing handle/URL) and restore cleanly
+  const updateSettingsRes = await request('/api/admin/settings', {
+    method: 'PUT',
+    headers: { Cookie: cookie },
+    body: { contact_email: 'qa-test@island-nutrition.co', instagram: 'island_nutrition_qa' }
+  });
+  const updatedSettings = (await request('/api/settings')).json;
+  assert(
+    updateSettingsRes.status === 200 && updatedSettings.contact_email === 'qa-test@island-nutrition.co' && updatedSettings.instagram === '@island_nutrition_qa',
+    'Admin PUT /api/admin/settings updates contact email and normalizes Instagram username'
+  );
+  await request('/api/admin/settings', {
+    method: 'PUT',
+    headers: { Cookie: cookie },
+    body: { contact_email: 'info@island-nutrition.co', instagram: '@island_nutrition' }
+  });
 
   const delInq = await request(`/api/admin/inquiries/${goodInquiry.json.id}`, {
     method: 'DELETE',
