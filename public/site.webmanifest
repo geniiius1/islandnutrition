@@ -1,0 +1,22 @@
+{
+  "name": "Island Nutrition — Swedish Sports Nutrition",
+  "short_name": "Island Nutrition",
+  "description": "Premium Swedish & European sports nutrition supplements crafted in Sweden under EU GMP & HACCP standards. Lab-tested, Halal-suitable whey protein, pre-workouts, amino acids, creatine, and vitamins.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070709",
+  "theme_color": "#070709",
+  "lang": "en",
+  "icons": [
+    {
+      "src": "/assets/images/favicon.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/assets/images/island-logo-white.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

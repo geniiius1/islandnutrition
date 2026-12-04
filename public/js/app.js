@@ -648,10 +648,13 @@ function formatServings(servings) {
   return `${s} Servings`;
 }
 
-// ===== API HELPER (In-Memory + SessionStorage Cache with Instant Admin Cache-Bust) =====
+// ===== API HELPER (In-Memory + Persistent localStorage SWR Cache + In-Flight Deduplication) =====
 const _apiCache = new Map();
-const SESSION_CACHE_PREFIX = 'in_cache_';
-const SESSION_CACHE_TTL = 120000; // 2 minutes
+const _inflightApi = new Map();
+const _prefetchedProducts = new Set();
+const STORAGE_CACHE_PREFIX = 'in_cache_v2_';
+const CACHE_FRESH_TTL = 300000;   // 5 minutes fresh
+const CACHE_STALE_TTL = 1800000;  // 30 minutes stale-while-revalidate window
 
 function getCacheBustTs() {
   try {
@@ -664,9 +667,56 @@ function getCacheBustTs() {
 window.addEventListener('storage', (e) => {
   if (e.key === 'in_cache_bust') {
     _apiCache.clear();
+    _prefetchedProducts.clear();
     searchCatalogLoaded = false;
   }
 });
+
+function readStoredCache(url, bustTs) {
+  try {
+    const raw = localStorage.getItem(STORAGE_CACHE_PREFIX + url);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.ts <= bustTs || Date.now() - parsed.ts > CACHE_STALE_TTL) {
+      localStorage.removeItem(STORAGE_CACHE_PREFIX + url);
+      return null;
+    }
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeStoredCache(url, entry) {
+  _apiCache.set(url, entry);
+  try {
+    localStorage.setItem(STORAGE_CACHE_PREFIX + url, JSON.stringify(entry));
+  } catch (_) {}
+}
+
+async function fetchAndCacheGet(url, options = {}) {
+  if (_inflightApi.has(url)) return _inflightApi.get(url);
+  const promise = (async () => {
+    const res = await fetch(url, {
+      headers: { 'Content-Type': 'application/json', ...options.headers },
+      ...options
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Request failed');
+    writeStoredCache(url, { ts: Date.now(), data });
+    return data;
+  })().finally(() => {
+    _inflightApi.delete(url);
+  });
+  _inflightApi.set(url, promise);
+  return promise;
+}
+
+function prefetchProductDetail(productId) {
+  if (!productId || _prefetchedProducts.has(String(productId))) return;
+  _prefetchedProducts.add(String(productId));
+  api(`/api/products/${encodeURIComponent(productId)}`).catch(() => {});
+}
 
 async function api(url, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
@@ -676,23 +726,26 @@ async function api(url, options = {}) {
     // 1. Check in-memory Map
     if (_apiCache.has(url)) {
       const mem = _apiCache.get(url);
-      if (mem && mem.ts > bustTs && Date.now() - mem.ts < SESSION_CACHE_TTL) {
+      if (mem && mem.ts > bustTs && Date.now() - mem.ts < CACHE_FRESH_TTL) {
         return mem.data;
       }
       _apiCache.delete(url);
     }
-    // 2. Check sessionStorage (cross-page navigation)
-    try {
-      const stored = sessionStorage.getItem(SESSION_CACHE_PREFIX + url);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (parsed && parsed.ts > bustTs && Date.now() - parsed.ts < SESSION_CACHE_TTL) {
-          _apiCache.set(url, parsed);
-          return parsed.data;
-        }
-        sessionStorage.removeItem(SESSION_CACHE_PREFIX + url);
+    // 2. Check persistent localStorage (0ms cross-page & repeat-visit rendering with silent SWR)
+    const stored = readStoredCache(url, bustTs);
+    if (stored) {
+      _apiCache.set(url, stored);
+      if (Date.now() - stored.ts >= CACHE_FRESH_TTL) {
+        fetchAndCacheGet(url, options).catch(() => {});
       }
-    } catch (e) {}
+      return stored.data;
+    }
+    try {
+      return await fetchAndCacheGet(url, options);
+    } catch (err) {
+      console.error('API Error:', err);
+      throw err;
+    }
   }
 
   try {
@@ -702,13 +755,6 @@ async function api(url, options = {}) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Request failed');
-    if (method === 'GET') {
-      const entry = { ts: Date.now(), data };
-      _apiCache.set(url, entry);
-      try {
-        sessionStorage.setItem(SESSION_CACHE_PREFIX + url, JSON.stringify(entry));
-      } catch (e) {}
-    }
     return data;
   } catch (err) {
     console.error('API Error:', err);
@@ -887,7 +933,7 @@ function renderProductCardHtml(product, i = 0) {
       ${flavorBadgeHtml}
       <div class="product-card-image">
         ${product.primary_image
-          ? `<img src="${escHTML(product.primary_image)}?v=22.0" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
+          ? `<img src="${escHTML(product.primary_image)}?v=22.0" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy" decoding="async">`
           : `<div class="no-image"><i class="fa-solid fa-box"></i></div>`
         }
       </div>
@@ -1860,9 +1906,13 @@ async function loadFeaturedProducts() {
   if (!track) return;
 
   try {
-    let rawProducts = await api('/api/products?featured=true');
-    if (!rawProducts || rawProducts.length === 0) {
-      rawProducts = await api('/api/products?limit=8');
+    // Share the single deduplicated /api/products catalog fetch across hero, stats & featured
+    const allProducts = await api('/api/products');
+    let rawProducts = Array.isArray(allProducts)
+      ? allProducts.filter(p => p.is_featured == 1 || p.is_featured === true || p.is_new == 1 || p.is_new === true || (p.badge_text && String(p.badge_text).trim().toUpperCase() === 'NEW'))
+      : [];
+    if (!rawProducts.length && Array.isArray(allProducts)) {
+      rawProducts = allProducts.slice(0, 8);
     }
     if (!rawProducts || rawProducts.length === 0) return;
 
@@ -1884,6 +1934,15 @@ async function loadFeaturedProducts() {
 
 function renderProductCards(container, products) {
   container.innerHTML = products.map((product, i) => renderProductCardHtml(product, i)).join('');
+
+  // Hover/focus prefetch so clicking any product opens its detail page instantly
+  container.querySelectorAll('a.product-card[href*="id="]').forEach(card => {
+    const m = card.getAttribute('href')?.match(/[?&]id=([^&]+)/);
+    if (!m) return;
+    const pid = decodeURIComponent(m[1]);
+    card.addEventListener('pointerenter', () => prefetchProductDetail(pid), { once: true, passive: true });
+    card.addEventListener('focus', () => prefetchProductDetail(pid), { once: true, passive: true });
+  });
 
   if (container.classList.contains('carousel-track') || container.closest('.carousel-viewport')) {
     container.querySelectorAll('.product-card').forEach(c => {
@@ -1982,12 +2041,13 @@ async function initHeroSlider() {
 
   let products = [];
   try {
-    const heroProducts = await api('/api/products?hero=true');
-    if (heroProducts && heroProducts.length > 0) {
+    const allProducts = await api('/api/products');
+    const heroProducts = Array.isArray(allProducts) ? allProducts.filter(p => p.is_hero == 1 || p.is_hero === true) : [];
+    if (heroProducts.length > 0) {
       products = heroProducts;
     } else {
-      const featured = await api('/api/products?featured=true');
-      products = (featured && featured.length > 0) ? featured : await api('/api/products?limit=6');
+      const featured = Array.isArray(allProducts) ? allProducts.filter(p => p.is_featured == 1 || p.is_featured === true) : [];
+      products = featured.length > 0 ? featured : (Array.isArray(allProducts) ? allProducts.slice(0, 6) : []);
     }
   } catch (err) {
     console.error('Failed to load hero slider products:', err);

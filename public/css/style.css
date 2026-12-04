@@ -6565,3 +6565,11 @@ body.home-video-hero .navbar:not(.scrolled) .theme-toggle-btn:hover svg {
   opacity: 0;
   pointer-events: none;
 }
+
+/* Performance: defer layout & paint of below-the-fold sections without visual change */
+.about-section,
+.product-inquiry-section,
+.footer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 560px;
+}

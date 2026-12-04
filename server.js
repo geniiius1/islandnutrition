@@ -440,32 +440,64 @@ function renderProductPageHtml(req, res) {
       : `${baseUrl}/assets/images/island-logo-white.png`;
     const canonicalUrl = `${baseUrl}/product.html?id=${product.id}`;
 
+    const extraProps = [
+      { '@type': 'PropertyValue', name: 'Origin', value: 'Made in Sweden (European Union)' },
+      { '@type': 'PropertyValue', name: 'Quality Standard', value: 'EU GMP & HACCP Certified · Halal Suitable' }
+    ];
+    if (product.weight) extraProps.push({ '@type': 'PropertyValue', name: 'Net Weight', value: String(product.weight) });
+    if (product.servings) extraProps.push({ '@type': 'PropertyValue', name: 'Servings', value: String(product.servings) });
+
     const jsonLd = {
       '@context': 'https://schema.org',
-      '@type': 'Product',
-      name: displayTitleName,
-      description: product.description || desc,
-      image: imageUrl,
-      category: product.category_name || 'Sports Nutrition',
-      brand: {
-        '@type': 'Brand',
-        name: 'Island Nutrition'
-      },
-      url: canonicalUrl
+      '@graph': [
+        {
+          '@type': 'Product',
+          name: displayTitleName,
+          description: product.description || desc,
+          image: imageUrl,
+          category: product.category_name || 'Sports Nutrition',
+          countryOfOrigin: { '@type': 'Country', name: 'Sweden' },
+          manufacturer: {
+            '@type': 'Organization',
+            name: 'Island Nutrition',
+            address: { '@type': 'PostalAddress', addressCountry: 'SE' }
+          },
+          brand: {
+            '@type': 'Brand',
+            name: 'Island Nutrition'
+          },
+          additionalProperty: extraProps,
+          url: canonicalUrl
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+            { '@type': 'ListItem', position: 2, name: product.category_name || 'Products', item: product.category_id ? `${baseUrl}/category.html?id=${product.category_id}` : `${baseUrl}/products.html` },
+            { '@type': 'ListItem', position: 3, name: displayTitleName, item: canonicalUrl }
+          ]
+        }
+      ]
     };
 
     const metaBlock = [
       `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<link rel="alternate" hreflang="en" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<link rel="alternate" hreflang="x-default" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<meta name="keywords" content="${escapeHtmlAttr(`${displayTitleName}, ${product.category_name || 'Sports Nutrition'}, Island Nutrition, Swedish supplements, European sports nutrition, GMP certified, Halal suitable`)}">`,
       `<meta property="og:type" content="product">`,
-      `<meta property="og:site_name" content="Island Nutrition">`,
+      `<meta property="og:locale" content="en_US">`,
+      `<meta property="og:site_name" content="Island Nutrition — Swedish Sports Nutrition">`,
       `<meta property="og:title" content="${escapeHtmlAttr(title)}">`,
       `<meta property="og:description" content="${escapeHtmlAttr(desc)}">`,
       `<meta property="og:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<meta property="og:image:alt" content="${escapeHtmlAttr(`${displayTitleName} — Island Nutrition Sweden`)}">`,
       `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`,
       `<meta name="twitter:card" content="summary_large_image">`,
       `<meta name="twitter:title" content="${escapeHtmlAttr(title)}">`,
       `<meta name="twitter:description" content="${escapeHtmlAttr(desc)}">`,
       `<meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<meta name="twitter:image:alt" content="${escapeHtmlAttr(`${displayTitleName} — Island Nutrition Sweden`)}">`,
       `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>`
     ].join('\n  ');
 
@@ -518,15 +550,45 @@ function renderCategoryPageHtml(req, res) {
     const imageUrl = `${baseUrl}${imgPath}`;
     const canonicalUrl = `${baseUrl}/category.html?id=${category.id}`;
 
+    const catJsonLd = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'CollectionPage',
+          name: title,
+          description: desc,
+          url: canonicalUrl,
+          isPartOf: { '@type': 'WebSite', name: 'Island Nutrition', url: `${baseUrl}/` }
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+            { '@type': 'ListItem', position: 2, name: 'Products', item: `${baseUrl}/products.html` },
+            { '@type': 'ListItem', position: 3, name: category.name, item: canonicalUrl }
+          ]
+        }
+      ]
+    };
+
     const metaBlock = [
       `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<link rel="alternate" hreflang="en" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<link rel="alternate" hreflang="x-default" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<meta name="keywords" content="${escapeHtmlAttr(`${category.name} supplements, Swedish ${category.name}, Island Nutrition, European sports nutrition, GMP HACCP certified, Halal supplements`)}">`,
       `<meta property="og:type" content="website">`,
-      `<meta property="og:site_name" content="Island Nutrition">`,
+      `<meta property="og:locale" content="en_US">`,
+      `<meta property="og:site_name" content="Island Nutrition — Swedish Sports Nutrition">`,
       `<meta property="og:title" content="${escapeHtmlAttr(title)}">`,
       `<meta property="og:description" content="${escapeHtmlAttr(desc)}">`,
       `<meta property="og:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<meta property="og:image:alt" content="${escapeHtmlAttr(`${category.name} — Island Nutrition Swedish Supplements`)}">`,
       `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`,
-      `<meta name="twitter:card" content="summary_large_image">`
+      `<meta name="twitter:card" content="summary_large_image">`,
+      `<meta name="twitter:title" content="${escapeHtmlAttr(title)}">`,
+      `<meta name="twitter:description" content="${escapeHtmlAttr(desc)}">`,
+      `<meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<script type="application/ld+json">${JSON.stringify(catJsonLd).replace(/</g, '\\u003c')}</script>`
     ].join('\n  ');
 
     let html = fs.readFileSync(filePath, 'utf8');

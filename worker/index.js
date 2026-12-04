@@ -1008,32 +1008,64 @@ async function renderProductPageHtml(request, env, url, isHttps) {
       : `${baseUrl}/assets/images/island-logo-white.png`;
     const canonicalUrl = `${baseUrl}/product.html?id=${product.id}`;
 
+    const extraProps = [
+      { '@type': 'PropertyValue', name: 'Origin', value: 'Made in Sweden (European Union)' },
+      { '@type': 'PropertyValue', name: 'Quality Standard', value: 'EU GMP & HACCP Certified · Halal Suitable' }
+    ];
+    if (product.weight) extraProps.push({ '@type': 'PropertyValue', name: 'Net Weight', value: String(product.weight) });
+    if (product.servings) extraProps.push({ '@type': 'PropertyValue', name: 'Servings', value: String(product.servings) });
+
     const jsonLd = {
       '@context': 'https://schema.org',
-      '@type': 'Product',
-      name: displayTitleName,
-      description: product.description || desc,
-      image: imageUrl,
-      category: product.category_name || 'Sports Nutrition',
-      brand: {
-        '@type': 'Brand',
-        name: 'Island Nutrition'
-      },
-      url: canonicalUrl
+      '@graph': [
+        {
+          '@type': 'Product',
+          name: displayTitleName,
+          description: product.description || desc,
+          image: imageUrl,
+          category: product.category_name || 'Sports Nutrition',
+          countryOfOrigin: { '@type': 'Country', name: 'Sweden' },
+          manufacturer: {
+            '@type': 'Organization',
+            name: 'Island Nutrition',
+            address: { '@type': 'PostalAddress', addressCountry: 'SE' }
+          },
+          brand: {
+            '@type': 'Brand',
+            name: 'Island Nutrition'
+          },
+          additionalProperty: extraProps,
+          url: canonicalUrl
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+            { '@type': 'ListItem', position: 2, name: product.category_name || 'Products', item: product.category_id ? `${baseUrl}/category.html?id=${product.category_id}` : `${baseUrl}/products.html` },
+            { '@type': 'ListItem', position: 3, name: displayTitleName, item: canonicalUrl }
+          ]
+        }
+      ]
     };
 
     const metaBlock = [
       `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<link rel="alternate" hreflang="en" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<link rel="alternate" hreflang="x-default" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<meta name="keywords" content="${escapeHtmlAttr(`${displayTitleName}, ${product.category_name || 'Sports Nutrition'}, Island Nutrition, Swedish supplements, European sports nutrition, GMP certified, Halal suitable`)}">`,
       `<meta property="og:type" content="product">`,
-      `<meta property="og:site_name" content="Island Nutrition">`,
+      `<meta property="og:locale" content="en_US">`,
+      `<meta property="og:site_name" content="Island Nutrition — Swedish Sports Nutrition">`,
       `<meta property="og:title" content="${escapeHtmlAttr(title)}">`,
       `<meta property="og:description" content="${escapeHtmlAttr(desc)}">`,
       `<meta property="og:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<meta property="og:image:alt" content="${escapeHtmlAttr(`${displayTitleName} — Island Nutrition Sweden`)}">`,
       `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`,
       `<meta name="twitter:card" content="summary_large_image">`,
       `<meta name="twitter:title" content="${escapeHtmlAttr(title)}">`,
       `<meta name="twitter:description" content="${escapeHtmlAttr(desc)}">`,
       `<meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<meta name="twitter:image:alt" content="${escapeHtmlAttr(`${displayTitleName} — Island Nutrition Sweden`)}">`,
       `<script type="application/ld+json">${JSON.stringify(jsonLd).replace(/</g, '\\u003c')}</script>`
     ].join('\n  ');
 
@@ -1093,15 +1125,45 @@ async function renderCategoryPageHtml(request, env, url, isHttps) {
     const imageUrl = `${baseUrl}${imgPath}`;
     const canonicalUrl = `${baseUrl}/category.html?id=${category.id}`;
 
+    const catJsonLd = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'CollectionPage',
+          name: title,
+          description: desc,
+          url: canonicalUrl,
+          isPartOf: { '@type': 'WebSite', name: 'Island Nutrition', url: `${baseUrl}/` }
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Home', item: `${baseUrl}/` },
+            { '@type': 'ListItem', position: 2, name: 'Products', item: `${baseUrl}/products.html` },
+            { '@type': 'ListItem', position: 3, name: category.name, item: canonicalUrl }
+          ]
+        }
+      ]
+    };
+
     const metaBlock = [
       `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<link rel="alternate" hreflang="en" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<link rel="alternate" hreflang="x-default" href="${escapeHtmlAttr(canonicalUrl)}">`,
+      `<meta name="keywords" content="${escapeHtmlAttr(`${category.name} supplements, Swedish ${category.name}, Island Nutrition, European sports nutrition, GMP HACCP certified, Halal supplements`)}">`,
       `<meta property="og:type" content="website">`,
-      `<meta property="og:site_name" content="Island Nutrition">`,
+      `<meta property="og:locale" content="en_US">`,
+      `<meta property="og:site_name" content="Island Nutrition — Swedish Sports Nutrition">`,
       `<meta property="og:title" content="${escapeHtmlAttr(title)}">`,
       `<meta property="og:description" content="${escapeHtmlAttr(desc)}">`,
       `<meta property="og:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<meta property="og:image:alt" content="${escapeHtmlAttr(`${category.name} — Island Nutrition Swedish Supplements`)}">`,
       `<meta property="og:url" content="${escapeHtmlAttr(canonicalUrl)}">`,
-      `<meta name="twitter:card" content="summary_large_image">`
+      `<meta name="twitter:card" content="summary_large_image">`,
+      `<meta name="twitter:title" content="${escapeHtmlAttr(title)}">`,
+      `<meta name="twitter:description" content="${escapeHtmlAttr(desc)}">`,
+      `<meta name="twitter:image" content="${escapeHtmlAttr(imageUrl)}">`,
+      `<script type="application/ld+json">${JSON.stringify(catJsonLd).replace(/</g, '\\u003c')}</script>`
     ].join('\n  ');
 
     const tplRes = await env.ASSETS.fetch(new Request(new URL('/category.html', request.url).toString()));
@@ -1523,12 +1585,12 @@ export default {
 
       // 4. SSR Dynamic Product & Category Pages (Edge-cached for public visitors)
       if (method === 'GET' && (pathname === '/product' || pathname === '/product.html')) {
-        return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=300, stale-while-revalidate=600', bypass: isAdminViewer }, () =>
+        return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=1800, stale-while-revalidate=86400', bypass: isAdminViewer }, () =>
           renderProductPageHtml(request, env, url, isHttps)
         );
       }
       if (method === 'GET' && (pathname === '/category' || pathname === '/category.html')) {
-        return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=300, stale-while-revalidate=600', bypass: isAdminViewer }, () =>
+        return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=1800, stale-while-revalidate=86400', bypass: isAdminViewer }, () =>
           renderCategoryPageHtml(request, env, url, isHttps)
         );
       }
@@ -1536,12 +1598,14 @@ export default {
       // 4b. Fast path for core static HTML pages (NEVER triggers admin_path D1 query!)
       if (method === 'GET' || method === 'HEAD') {
         if (pathname === '/') {
-          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=300, stale-while-revalidate=600', bypass: method === 'HEAD' }, () =>
-            fetchStaticHtml(request, env, '/index.html', { status: 200, isHttps })
-          );
+          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=1800, stale-while-revalidate=86400', bypass: method === 'HEAD' }, async () => {
+            const res = await fetchStaticHtml(request, env, '/index.html', { status: 200, isHttps });
+            res.headers.set('Link', '</css/style.css?v=24.0>; rel=preload; as=style, </js/app.js?v=24.0>; rel=preload; as=script');
+            return res;
+          });
         }
         if (pathname === '/products' || pathname === '/about' || pathname === '/contact') {
-          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=300, stale-while-revalidate=600', bypass: method === 'HEAD' }, () =>
+          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=1800, stale-while-revalidate=86400', bypass: method === 'HEAD' }, () =>
             fetchStaticHtml(request, env, `${pathname}.html`, { status: 200, isHttps })
           );
         }
@@ -1549,7 +1613,7 @@ export default {
 
       // 5. API ROUTES (checked BEFORE admin portal path so API traffic never queries admin_path!)
       if (pathname.startsWith('/api/')) {
-        const publicApiCache = { cacheControl: 'public, max-age=30, s-maxage=300, stale-while-revalidate=600', bypass: isAdminViewer };
+        const publicApiCache = { cacheControl: 'public, max-age=60, s-maxage=1800, stale-while-revalidate=86400', bypass: isAdminViewer };
 
         // ---- PUBLIC API ----
         if (method === 'GET' && pathname === '/api/categories') {
