@@ -443,15 +443,93 @@ function getEnvAdminPath(env) {
   return normalizeAdminPath(env.ADMIN_PATH || '');
 }
 
+let cachedAdminPath = null;
+let cachedAdminPathAt = 0;
+
+function invalidateAdminPathCache() {
+  cachedAdminPath = null;
+  cachedAdminPathAt = 0;
+}
+
 async function getAdminBasePath(env) {
   const envPath = getEnvAdminPath(env);
   if (envPath) return envPath;
+  if (cachedAdminPath && Date.now() - cachedAdminPathAt < 60000) {
+    return cachedAdminPath;
+  }
   try {
     const row = await dbGet(env.DB, 'SELECT value FROM site_settings WHERE key = ?', 'admin_path');
     const custom = row && normalizeAdminPath(row.value);
-    if (custom) return custom;
+    if (custom) {
+      cachedAdminPath = custom;
+      cachedAdminPathAt = Date.now();
+      return custom;
+    }
   } catch (_) {}
+  cachedAdminPath = DEFAULT_ADMIN_PATH;
+  cachedAdminPathAt = Date.now();
   return DEFAULT_ADMIN_PATH;
+}
+
+// ============================================================
+// CLOUDFLARE EDGE CACHE HELPERS (caches.default)
+// ============================================================
+function getEdgeCache() {
+  return (typeof caches !== 'undefined' && caches.default) ? caches.default : null;
+}
+
+function makeCacheKey(origin, pathAndSearch) {
+  return new Request(new URL(pathAndSearch, origin).toString(), { method: 'GET' });
+}
+
+function hasAdminSessionCookie(request) {
+  const cookie = request.headers.get('cookie') || '';
+  return cookie.includes(`${SESSION_COOKIE_NAME}=`);
+}
+
+async function withEdgeCache(request, ctx, { cacheControl, cachePathOverride = null, bypass = false }, producer) {
+  const cache = !bypass && request.method === 'GET' ? getEdgeCache() : null;
+  const url = new URL(request.url);
+  const cacheKey = cache ? makeCacheKey(url.origin, cachePathOverride || (url.pathname + url.search)) : null;
+
+  if (cache && cacheKey) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      const hit = new Response(cached.body, cached);
+      hit.headers.set('X-Edge-Cache', 'HIT');
+      return hit;
+    }
+  }
+
+  const res = await producer();
+  if (cache && cacheKey && res.status === 200 && !res.headers.has('Set-Cookie') && !res.headers.has('X-No-Edge-Cache')) {
+    const toStore = new Response(res.body, res);
+    toStore.headers.set('Cache-Control', cacheControl);
+    toStore.headers.set('X-Edge-Cache', 'MISS');
+    const cloned = toStore.clone();
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(cache.put(cacheKey, cloned).catch(() => {}));
+    } else {
+      await cache.put(cacheKey, cloned).catch(() => {});
+    }
+    return toStore;
+  }
+  return res;
+}
+
+async function purgePublicEdgeCache(origin, extraPaths = []) {
+  const cache = getEdgeCache();
+  if (!cache || !origin) return;
+  const targets = [
+    '/api/settings',
+    '/api/categories',
+    '/api/products',
+    '/api/products?hero=true',
+    '/api/products?featured=true',
+    '/sitemap.xml',
+    ...extraPaths
+  ];
+  await Promise.all(targets.map(p => cache.delete(makeCacheKey(origin, p)).catch(() => {})));
 }
 
 async function logAdminEvent(env, request, session, eventType, { username = '', detail = '', status = 'ok' } = {}) {
@@ -710,7 +788,7 @@ async function cloneUploadedImage(env, imagePath) {
   return imagePath;
 }
 
-async function safeDeleteUpload(env, imagePath) {
+async function safeDeleteUpload(env, imagePath, origin = null) {
   if (!imagePath || typeof imagePath !== 'string' || !imagePath.startsWith('/uploads/')) return;
   const filename = imagePath.slice('/uploads/'.length);
   if (!/^[a-zA-Z0-9._-]+$/.test(filename) || filename.includes('..')) return;
@@ -725,15 +803,46 @@ async function safeDeleteUpload(env, imagePath) {
       dbStmt(env.DB, 'DELETE FROM uploaded_file_chunks WHERE filename = ?', filename),
       dbStmt(env.DB, 'DELETE FROM uploaded_files WHERE filename = ?', filename)
     ]).catch(() => {});
+    const cache = getEdgeCache();
+    if (cache && origin) {
+      await cache.delete(makeCacheKey(origin, imagePath)).catch(() => {});
+    }
   }
 }
 
-async function handleServeUpload(request, env, filename, isHttps) {
+async function handleServeUpload(request, env, filename, isHttps, ctx) {
   if (!filename || !/^[a-zA-Z0-9._-]+$/.test(filename) || filename.includes('..')) {
     return makeResponse('Not Found', { status: 404, isHttps });
   }
+  const url = new URL(request.url);
   const ifNoneMatch = request.headers.get('if-none-match');
-  const cacheControl = 'public, max-age=604800, stale-while-revalidate=86400';
+  const cacheControl = 'public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400';
+
+  // Serve directly from Cloudflare local Edge Cache POP (0 D1 round-trips!)
+  const cache = getEdgeCache();
+  const canonicalKey = cache ? makeCacheKey(url.origin, `/uploads/${encodeURIComponent(filename)}`) : null;
+  if (cache && canonicalKey) {
+    const cached = await cache.match(canonicalKey);
+    if (cached) {
+      const cachedEtag = cached.headers.get('ETag');
+      if (ifNoneMatch && cachedEtag && ifNoneMatch === cachedEtag) {
+        return makeResponse(null, { status: 304, headers: { ETag: cachedEtag, 'Cache-Control': cacheControl, 'X-Edge-Cache': 'HIT' }, isHttps });
+      }
+      const hitHeaders = new Headers(cached.headers);
+      hitHeaders.set('X-Edge-Cache', 'HIT');
+      return new Response(request.method === 'HEAD' ? null : cached.body, { status: 200, headers: hitHeaders });
+    }
+  }
+
+  const storeInEdgeCache = (response) => {
+    if (!cache || !canonicalKey || request.method !== 'GET' || response.status !== 200) return;
+    const cloned = response.clone();
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(cache.put(canonicalKey, cloned).catch(() => {}));
+    } else {
+      cache.put(canonicalKey, cloned).catch(() => {});
+    }
+  };
 
   if (env.UPLOADS) {
     const obj = await env.UPLOADS.get(filename);
@@ -746,8 +855,11 @@ async function handleServeUpload(request, env, filename, isHttps) {
       obj.writeHttpMetadata(headers);
       headers.set('ETag', etag);
       headers.set('Cache-Control', cacheControl);
+      headers.set('X-Edge-Cache', 'MISS');
       applySecurityHeaders(headers, isHttps);
-      return new Response(request.method === 'HEAD' ? null : obj.body, { status: 200, headers });
+      const res = new Response(request.method === 'HEAD' ? null : obj.body, { status: 200, headers });
+      storeInEdgeCache(res);
+      return res;
     }
   }
 
@@ -766,7 +878,8 @@ async function handleServeUpload(request, env, filename, isHttps) {
       headers: {
         ETag: etag,
         'Content-Length': String(meta.size),
-        'Cache-Control': cacheControl
+        'Cache-Control': cacheControl,
+        'X-Edge-Cache': 'MISS'
       },
       isHttps
     });
@@ -785,16 +898,19 @@ async function handleServeUpload(request, env, filename, isHttps) {
     offset += part.byteLength;
   }
   const finalBytes = offset === out.byteLength ? out : out.subarray(0, offset);
-  return makeResponse(finalBytes, {
+  const res = makeResponse(finalBytes, {
     status: 200,
     contentType: meta.content_type || 'application/octet-stream',
     headers: {
       ETag: etag,
       'Content-Length': String(finalBytes.byteLength),
-      'Cache-Control': cacheControl
+      'Cache-Control': cacheControl,
+      'X-Edge-Cache': 'MISS'
     },
     isHttps
   });
+  storeInEdgeCache(res);
+  return res;
 }
 
 // ============================================================
@@ -935,7 +1051,9 @@ async function renderProductPageHtml(request, env, url, isHttps) {
       isHttps
     });
   } catch (_) {
-    return fetchStaticHtml(request, env, '/product.html', { status: 200, isHttps });
+    const fallback = await fetchStaticHtml(request, env, '/product.html', { status: 200, isHttps });
+    fallback.headers.set('X-No-Edge-Cache', '1');
+    return fallback;
   }
 }
 
@@ -1000,7 +1118,9 @@ async function renderCategoryPageHtml(request, env, url, isHttps) {
       isHttps
     });
   } catch (_) {
-    return fetchStaticHtml(request, env, '/category.html', { status: 200, isHttps });
+    const fallback = await fetchStaticHtml(request, env, '/category.html', { status: 200, isHttps });
+    fallback.headers.set('X-No-Edge-Cache', '1');
+    return fallback;
   }
 }
 
@@ -1328,11 +1448,12 @@ async function handleGetProductByIdOrSlug(env, rawParam, isHttps) {
 // MAIN WORKER FETCH HANDLER
 // ============================================================
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const pathname = url.pathname;
     const method = request.method.toUpperCase();
     const isHttps = url.protocol === 'https:';
+    const isAdminViewer = hasAdminSessionCookie(request);
 
     try {
       // 1. Stealth 404 on legacy/guessable admin probes
@@ -1340,10 +1461,10 @@ export default {
         return makeResponse('Not Found', { status: 404, isHttps });
       }
 
-      // 2. Uploaded product/category photos (R2 or D1 fallback)
+      // 2. Uploaded product/category photos (Edge-cached -> R2 or D1 fallback)
       if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/uploads/')) {
         const filename = decodeURIComponent(pathname.slice('/uploads/'.length));
-        return await handleServeUpload(request, env, filename, isHttps);
+        return await handleServeUpload(request, env, filename, isHttps, ctx);
       }
 
       // 3. SEO & Health routes
@@ -1356,31 +1477,33 @@ export default {
       }
 
       if (method === 'GET' && pathname === '/sitemap.xml') {
-        const baseUrl = getBaseUrl(request, env);
-        const staticPages = [
-          { loc: `${baseUrl}/`, priority: '1.0', changefreq: 'weekly' },
-          { loc: `${baseUrl}/products.html`, priority: '0.9', changefreq: 'weekly' },
-          { loc: `${baseUrl}/about.html`, priority: '0.7', changefreq: 'monthly' },
-          { loc: `${baseUrl}/contact.html`, priority: '0.7', changefreq: 'monthly' }
-        ];
-        const [categories, products] = await Promise.all([
-          dbAll(env.DB, 'SELECT id FROM categories ORDER BY sort_order, id'),
-          dbAll(env.DB, 'SELECT id, created_at FROM products ORDER BY sort_order, id')
-        ]);
-        const urls = [
-          ...staticPages.map(u => `  <url>\n    <loc>${escapeHtmlAttr(u.loc)}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`),
-          ...categories.map(c => `  <url>\n    <loc>${escapeHtmlAttr(`${baseUrl}/category.html?id=${c.id}`)}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`),
-          ...products.map(p => {
-            const lastmod = p.created_at ? String(p.created_at).slice(0, 10) : '';
-            return `  <url>\n    <loc>${escapeHtmlAttr(`${baseUrl}/product.html?id=${p.id}`)}</loc>${lastmod ? `\n    <lastmod>${escapeHtmlAttr(lastmod)}</lastmod>` : ''}\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
-          })
-        ];
-        const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
-        return makeResponse(xml, {
-          status: 200,
-          contentType: 'application/xml; charset=utf-8',
-          headers: { 'Cache-Control': 'public, max-age=300' },
-          isHttps
+        return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=300, s-maxage=600', bypass: isAdminViewer }, async () => {
+          const baseUrl = getBaseUrl(request, env);
+          const staticPages = [
+            { loc: `${baseUrl}/`, priority: '1.0', changefreq: 'weekly' },
+            { loc: `${baseUrl}/products.html`, priority: '0.9', changefreq: 'weekly' },
+            { loc: `${baseUrl}/about.html`, priority: '0.7', changefreq: 'monthly' },
+            { loc: `${baseUrl}/contact.html`, priority: '0.7', changefreq: 'monthly' }
+          ];
+          const [categories, products] = await Promise.all([
+            dbAll(env.DB, 'SELECT id FROM categories ORDER BY sort_order, id'),
+            dbAll(env.DB, 'SELECT id, created_at FROM products ORDER BY sort_order, id')
+          ]);
+          const urls = [
+            ...staticPages.map(u => `  <url>\n    <loc>${escapeHtmlAttr(u.loc)}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`),
+            ...categories.map(c => `  <url>\n    <loc>${escapeHtmlAttr(`${baseUrl}/category.html?id=${c.id}`)}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`),
+            ...products.map(p => {
+              const lastmod = p.created_at ? String(p.created_at).slice(0, 10) : '';
+              return `  <url>\n    <loc>${escapeHtmlAttr(`${baseUrl}/product.html?id=${p.id}`)}</loc>${lastmod ? `\n    <lastmod>${escapeHtmlAttr(lastmod)}</lastmod>` : ''}\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
+            })
+          ];
+          const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
+          return makeResponse(xml, {
+            status: 200,
+            contentType: 'application/xml; charset=utf-8',
+            headers: { 'Cache-Control': 'public, max-age=300' },
+            isHttps
+          });
         });
       }
 
@@ -1398,95 +1521,64 @@ export default {
         }, { status: dbState === 'ready' ? 200 : 503, isHttps });
       }
 
-      // 4. SSR Dynamic Product & Category Pages
+      // 4. SSR Dynamic Product & Category Pages (Edge-cached for public visitors)
       if (method === 'GET' && (pathname === '/product' || pathname === '/product.html')) {
-        return await renderProductPageHtml(request, env, url, isHttps);
+        return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=300, stale-while-revalidate=600', bypass: isAdminViewer }, () =>
+          renderProductPageHtml(request, env, url, isHttps)
+        );
       }
       if (method === 'GET' && (pathname === '/category' || pathname === '/category.html')) {
-        return await renderCategoryPageHtml(request, env, url, isHttps);
+        return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=300, stale-while-revalidate=600', bypass: isAdminViewer }, () =>
+          renderCategoryPageHtml(request, env, url, isHttps)
+        );
       }
 
-      // 5. Private Admin Portal UI (Dynamic Base Path, never in public/)
+      // 4b. Fast path for core static HTML pages (NEVER triggers admin_path D1 query!)
       if (method === 'GET' || method === 'HEAD') {
-        const adminBase = await getAdminBasePath(env);
-        if (pathname === adminBase || pathname.startsWith(adminBase + '/')) {
-          const subPath = pathname.slice(adminBase.length) || '/';
-          const commonHeaders = { 'X-Robots-Tag': 'noindex, nofollow, noarchive' };
-
-          if (subPath === '/css/admin.css') {
-            return makeResponse(method === 'HEAD' ? null : ADMIN_ASSETS.adminCss, {
-              status: 200,
-              contentType: 'text/css; charset=utf-8',
-              headers: { ...commonHeaders, 'Cache-Control': 'public, max-age=86400, must-revalidate' },
-              isHttps
-            });
-          }
-          if (subPath === '/js/admin.js') {
-            return makeResponse(method === 'HEAD' ? null : ADMIN_ASSETS.adminJs, {
-              status: 200,
-              contentType: 'application/javascript; charset=utf-8',
-              headers: { ...commonHeaders, 'Cache-Control': 'public, max-age=86400, must-revalidate' },
-              isHttps
-            });
-          }
-          if (subPath === '/login' || subPath === '/login.html') {
-            const html = ADMIN_ASSETS.loginHtml.replace(/\{\{ADMIN_BASE\}\}/g, adminBase);
-            return makeResponse(method === 'HEAD' ? null : html, {
-              status: 200,
-              contentType: 'text/html; charset=utf-8',
-              headers: { ...commonHeaders, 'Cache-Control': 'no-store' },
-              isHttps
-            });
-          }
-          if (subPath === '/' || subPath === '/index.html') {
-            const session = await loadSession(request, env);
-            if (!session.data || !session.data.adminId) {
-              return redirectResponse(`${adminBase}/login`, 302, {
-                headers: { ...commonHeaders, 'Cache-Control': 'no-store' },
-                isHttps
-              });
-            }
-            const html = ADMIN_ASSETS.indexHtml.replace(/\{\{ADMIN_BASE\}\}/g, adminBase);
-            const res = makeResponse(method === 'HEAD' ? null : html, {
-              status: 200,
-              contentType: 'text/html; charset=utf-8',
-              headers: { ...commonHeaders, 'Cache-Control': 'no-store' },
-              isHttps
-            });
-            return await commitSession(session, res, env, isHttps, { touch: true });
-          }
-          return makeResponse('Not Found', { status: 404, headers: commonHeaders, isHttps });
+        if (pathname === '/') {
+          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=300, stale-while-revalidate=600', bypass: method === 'HEAD' }, () =>
+            fetchStaticHtml(request, env, '/index.html', { status: 200, isHttps })
+          );
+        }
+        if (pathname === '/products' || pathname === '/about' || pathname === '/contact') {
+          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=300, stale-while-revalidate=600', bypass: method === 'HEAD' }, () =>
+            fetchStaticHtml(request, env, `${pathname}.html`, { status: 200, isHttps })
+          );
         }
       }
 
-      // 6. API ROUTES
+      // 5. API ROUTES (checked BEFORE admin portal path so API traffic never queries admin_path!)
       if (pathname.startsWith('/api/')) {
+        const publicApiCache = { cacheControl: 'public, max-age=30, s-maxage=300, stale-while-revalidate=600', bypass: isAdminViewer };
+
         // ---- PUBLIC API ----
         if (method === 'GET' && pathname === '/api/categories') {
-          return await handleGetCategories(env, isHttps);
+          return await withEdgeCache(request, ctx, publicApiCache, () => handleGetCategories(env, isHttps));
         }
         const catSlugMatch = method === 'GET' && pathname.match(/^\/api\/categories\/([^/]+)$/);
         if (catSlugMatch) {
-          return await handleGetCategoryByIdOrSlug(env, decodeURIComponent(catSlugMatch[1]), isHttps);
+          return await withEdgeCache(request, ctx, publicApiCache, () => handleGetCategoryByIdOrSlug(env, decodeURIComponent(catSlugMatch[1]), isHttps));
         }
 
         if (method === 'GET' && pathname === '/api/products') {
-          return await handleGetProducts(env, url, isHttps);
+          return await withEdgeCache(request, ctx, publicApiCache, () => handleGetProducts(env, url, isHttps));
         }
         const prodSlugMatch = method === 'GET' && pathname.match(/^\/api\/products\/([^/]+)$/);
         if (prodSlugMatch) {
-          return await handleGetProductByIdOrSlug(env, decodeURIComponent(prodSlugMatch[1]), isHttps);
+          return await withEdgeCache(request, ctx, publicApiCache, () => handleGetProductByIdOrSlug(env, decodeURIComponent(prodSlugMatch[1]), isHttps));
         }
 
         if (method === 'GET' && pathname === '/api/settings') {
-          const rows = await dbAll(env.DB, 'SELECT key, value FROM site_settings');
-          const settings = {};
-          for (const row of rows) {
-            if (PUBLIC_SETTING_KEYS.has(row.key)) {
-              settings[row.key] = row.value;
+          return await withEdgeCache(request, ctx, publicApiCache, async () => {
+            const rows = await dbAll(env.DB, 'SELECT key, value FROM site_settings');
+            const settings = {};
+            for (const row of rows) {
+              if (PUBLIC_SETTING_KEYS.has(row.key)) {
+                settings[row.key] = row.value;
+              }
             }
-          }
-          return jsonResponse(settings, { isHttps });
+            return jsonResponse(settings, { isHttps });
+          });
         }
 
         if (method === 'POST' && pathname === '/api/inquiries') {
@@ -1735,7 +1827,11 @@ export default {
           if (authFail) return authFail;
 
           // Helper to finish any authenticated admin response while refreshing rolling session
-          const ok = async (payload, status = 200) => {
+          // Automatically purges public Cloudflare Edge Cache on any successful admin mutation
+          const ok = async (payload, status = 200, extraPurgePaths = []) => {
+            if (method !== 'GET' && status < 400) {
+              await purgePublicEdgeCache(url.origin, extraPurgePaths);
+            }
             const res = jsonResponse(payload, { status, isHttps });
             return await commitSession(session, res, env, isHttps, { touch: true });
           };
@@ -1812,6 +1908,7 @@ export default {
             }
             const prevPath = await getAdminBasePath(env);
             await dbRun(env.DB, 'INSERT OR REPLACE INTO site_settings (key, value) VALUES (?, ?)', 'admin_path', normalized);
+            invalidateAdminPathCache();
             await logAdminEvent(env, request, session, 'portal_path_changed', { detail: `${prevPath} -> ${normalized}`, status: 'ok' });
             return ok({ success: true, adminBase: normalized });
           }
@@ -1937,14 +2034,14 @@ export default {
                   'UPDATE categories SET name=?, slug=?, image=?, description=?, sort_order=? WHERE id=?',
                   cleanName, slug, image, description || '', parseInt(sort_order, 10) || 0, catId
                 );
-                if (existing.image && existing.image !== image) await safeDeleteUpload(env, existing.image);
+                if (existing.image && existing.image !== image) await safeDeleteUpload(env, existing.image, url.origin);
               } else if (remove_image === '1' || remove_image === 'true') {
                 await dbRun(
                   env.DB,
                   'UPDATE categories SET name=?, slug=?, image=NULL, description=?, sort_order=? WHERE id=?',
                   cleanName, slug, description || '', parseInt(sort_order, 10) || 0, catId
                 );
-                if (existing.image) await safeDeleteUpload(env, existing.image);
+                if (existing.image) await safeDeleteUpload(env, existing.image, url.origin);
               } else {
                 await dbRun(
                   env.DB,
@@ -1952,7 +2049,12 @@ export default {
                   cleanName, slug, description || '', parseInt(sort_order, 10) || 0, catId
                 );
               }
-              return ok({ success: true });
+              return ok({ success: true }, 200, [
+                `/api/categories/${encodeURIComponent(catId)}`,
+                `/api/categories/${encodeURIComponent(slug)}`,
+                `/category.html?id=${encodeURIComponent(catId)}`,
+                `/category.html?slug=${encodeURIComponent(slug)}`
+              ]);
             } catch (e) {
               return ok({ error: e.message }, 400);
             }
@@ -1966,11 +2068,13 @@ export default {
                 INNER JOIN products p ON pi.product_id = p.id
                 WHERE p.category_id = ?
               `, catId);
-              const cat = await dbGet(env.DB, 'SELECT image FROM categories WHERE id = ?', catId);
+              const cat = await dbGet(env.DB, 'SELECT slug, image FROM categories WHERE id = ?', catId);
               await dbRun(env.DB, 'DELETE FROM categories WHERE id = ?', catId);
-              for (const img of images) await safeDeleteUpload(env, img.image_path);
-              if (cat && cat.image) await safeDeleteUpload(env, cat.image);
-              return ok({ success: true });
+              for (const img of images) await safeDeleteUpload(env, img.image_path, url.origin);
+              if (cat && cat.image) await safeDeleteUpload(env, cat.image, url.origin);
+              const purge = [`/api/categories/${encodeURIComponent(catId)}`, `/category.html?id=${encodeURIComponent(catId)}`];
+              if (cat && cat.slug) purge.push(`/api/categories/${encodeURIComponent(cat.slug)}`, `/category.html?slug=${encodeURIComponent(cat.slug)}`);
+              return ok({ success: true }, 200, purge);
             } catch (e) {
               return ok({ error: e.message }, 400);
             }
@@ -2096,7 +2200,10 @@ export default {
               const first = await dbGet(env.DB, 'SELECT id FROM product_images WHERE product_id = ? ORDER BY sort_order, id LIMIT 1', prodId);
               if (first) await dbRun(env.DB, 'UPDATE product_images SET is_primary = 1 WHERE id = ?', first.id);
             }
-            return ok({ success: true });
+            const prodRow = await dbGet(env.DB, 'SELECT slug FROM products WHERE id = ?', prodId);
+            const purge = [`/api/products/${encodeURIComponent(prodId)}`, `/product.html?id=${encodeURIComponent(prodId)}`];
+            if (prodRow && prodRow.slug) purge.push(`/api/products/${encodeURIComponent(prodRow.slug)}`, `/product.html?slug=${encodeURIComponent(prodRow.slug)}`);
+            return ok({ success: true }, 200, purge);
           }
 
           // PATCH /api/admin/products/:id/quick
@@ -2104,7 +2211,7 @@ export default {
           if (quickMatch) {
             try {
               const productId = decodeURIComponent(quickMatch[1]);
-              const existing = await dbGet(env.DB, 'SELECT id, is_featured, is_hero, is_new, sort_order FROM products WHERE id = ?', productId);
+              const existing = await dbGet(env.DB, 'SELECT id, slug, is_featured, is_hero, is_new, sort_order FROM products WHERE id = ?', productId);
               if (!existing) return ok({ error: 'Product not found' }, 404);
 
               const toFlag = (val, fallback) => {
@@ -2123,13 +2230,15 @@ export default {
                 'UPDATE products SET is_featured = ?, is_hero = ?, is_new = ?, sort_order = ? WHERE id = ?',
                 nextFeatured, nextHero, nextNew, nextOrder, productId
               );
+              const purge = [`/api/products/${encodeURIComponent(productId)}`, `/product.html?id=${encodeURIComponent(productId)}`];
+              if (existing.slug) purge.push(`/api/products/${encodeURIComponent(existing.slug)}`, `/product.html?slug=${encodeURIComponent(existing.slug)}`);
               return ok({
                 success: true,
                 is_featured: nextFeatured,
                 is_hero: nextHero,
                 is_new: nextNew,
                 sort_order: nextOrder
-              });
+              }, 200, purge);
             } catch (e) {
               return ok({ error: e.message }, 400);
             }
@@ -2420,8 +2529,14 @@ export default {
               }
 
               await env.DB.batch(stmts);
-              for (const p of removedPaths) await safeDeleteUpload(env, p);
-              return ok({ success: true });
+              for (const p of removedPaths) await safeDeleteUpload(env, p, url.origin);
+              const purge = [
+                `/api/products/${encodeURIComponent(productId)}`,
+                `/product.html?id=${encodeURIComponent(productId)}`,
+                `/api/products/${encodeURIComponent(slug)}`,
+                `/product.html?slug=${encodeURIComponent(slug)}`
+              ];
+              return ok({ success: true }, 200, purge);
             } catch (e) {
               return ok({ error: e.message }, 400);
             }
@@ -2430,10 +2545,13 @@ export default {
           if (adminProdMatch && method === 'DELETE') {
             try {
               const productId = decodeURIComponent(adminProdMatch[1]);
+              const prodRow = await dbGet(env.DB, 'SELECT slug FROM products WHERE id = ?', productId);
               const images = await dbAll(env.DB, 'SELECT image_path FROM product_images WHERE product_id = ?', productId);
               await dbRun(env.DB, 'DELETE FROM products WHERE id = ?', productId);
-              for (const img of images) await safeDeleteUpload(env, img.image_path);
-              return ok({ success: true });
+              for (const img of images) await safeDeleteUpload(env, img.image_path, url.origin);
+              const purge = [`/api/products/${encodeURIComponent(productId)}`, `/product.html?id=${encodeURIComponent(productId)}`];
+              if (prodRow && prodRow.slug) purge.push(`/api/products/${encodeURIComponent(prodRow.slug)}`, `/product.html?slug=${encodeURIComponent(prodRow.slug)}`);
+              return ok({ success: true }, 200, purge);
             } catch (e) {
               return ok({ error: e.message }, 400);
             }
@@ -2530,13 +2648,56 @@ export default {
         return jsonResponse({ error: 'API endpoint not found' }, { status: 404, isHttps });
       }
 
-      // 7. Clean extensionless page routes (/ , /products, /about, /contact)
+      // 6. Private Admin Portal UI (checked only for non-API, non-core routes so storefront traffic pays 0 admin_path lookups!)
       if (method === 'GET' || method === 'HEAD') {
-        if (pathname === '/') {
-          return await fetchStaticHtml(request, env, '/index.html', { status: 200, isHttps });
-        }
-        if (pathname === '/products' || pathname === '/about' || pathname === '/contact') {
-          return await fetchStaticHtml(request, env, `${pathname}.html`, { status: 200, isHttps });
+        const adminBase = await getAdminBasePath(env);
+        if (pathname === adminBase || pathname.startsWith(adminBase + '/')) {
+          const subPath = pathname.slice(adminBase.length) || '/';
+          const commonHeaders = { 'X-Robots-Tag': 'noindex, nofollow, noarchive' };
+
+          if (subPath === '/css/admin.css') {
+            return makeResponse(method === 'HEAD' ? null : ADMIN_ASSETS.adminCss, {
+              status: 200,
+              contentType: 'text/css; charset=utf-8',
+              headers: { ...commonHeaders, 'Cache-Control': 'public, max-age=86400, must-revalidate' },
+              isHttps
+            });
+          }
+          if (subPath === '/js/admin.js') {
+            return makeResponse(method === 'HEAD' ? null : ADMIN_ASSETS.adminJs, {
+              status: 200,
+              contentType: 'application/javascript; charset=utf-8',
+              headers: { ...commonHeaders, 'Cache-Control': 'public, max-age=86400, must-revalidate' },
+              isHttps
+            });
+          }
+          if (subPath === '/login' || subPath === '/login.html') {
+            const html = ADMIN_ASSETS.loginHtml.replace(/\{\{ADMIN_BASE\}\}/g, adminBase);
+            return makeResponse(method === 'HEAD' ? null : html, {
+              status: 200,
+              contentType: 'text/html; charset=utf-8',
+              headers: { ...commonHeaders, 'Cache-Control': 'no-store' },
+              isHttps
+            });
+          }
+          if (subPath === '/' || subPath === '/index.html') {
+            const session = await loadSession(request, env);
+            if (!session.data || !session.data.adminId) {
+              return redirectResponse(`${adminBase}/login`, 302, {
+                headers: { ...commonHeaders, 'Cache-Control': 'no-store' },
+                isHttps
+              });
+            }
+            const html = ADMIN_ASSETS.indexHtml.replace(/\{\{ADMIN_BASE\}\}/g, adminBase);
+            const res = makeResponse(method === 'HEAD' ? null : html, {
+              status: 200,
+              contentType: 'text/html; charset=utf-8',
+              headers: { ...commonHeaders, 'Cache-Control': 'no-store' },
+              isHttps
+            });
+            return await commitSession(session, res, env, isHttps, { touch: true });
+          }
+          return makeResponse('Not Found', { status: 404, headers: commonHeaders, isHttps });
         }
 
         // Try static asset directly if present in public/

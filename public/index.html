@@ -60,8 +60,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
-  <!-- Google Fonts loaded directly in parallel -->
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap">
+  <!-- Google Fonts loaded asynchronously so first paint never blocks -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap"></noscript>
   <!-- Preload Slide 1 hero product image and video poster for instant zero-CLS first paint -->
   <link rel="preload" href="/assets/video/hero-gym-poster.webp?v=22.0" as="image" type="image/webp" fetchpriority="high">
   <link rel="preload" href="/uploads/product_whey-x3-chocolate-muffin.png?v=22.0" as="image" type="image/png" fetchpriority="high">

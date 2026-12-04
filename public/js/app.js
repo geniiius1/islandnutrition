@@ -2348,14 +2348,26 @@ function initHeroBackgroundVideo() {
     }
   }
 
-  safePlay();
+  // Start streaming background MP4 right after initial hero poster/product paint so it never competes with critical load
+  let videoStarted = false;
+  const startHeroVideo = () => {
+    if (videoStarted) return;
+    videoStarted = true;
+    safePlay();
+  };
+  if (document.readyState === 'complete') {
+    setTimeout(startHeroVideo, 150);
+  } else {
+    window.addEventListener('load', () => setTimeout(startHeroVideo, 100), { once: true });
+    setTimeout(startHeroVideo, 900);
+  }
 
   // Pause automatically when hero leaves viewport (saves GPU/battery while browsing)
   if ('IntersectionObserver' in window) {
     const observer = new IntersectionObserver((entries) => {
       const entry = entries[0];
       if (!entry) return;
-      if (entry.isIntersecting && !document.hidden) {
+      if (videoStarted && entry.isIntersecting && !document.hidden) {
         safePlay();
       } else if (!entry.isIntersecting && !video.paused) {
         video.pause();
@@ -2369,7 +2381,7 @@ function initHeroBackgroundVideo() {
       if (!video.paused) video.pause();
     } else {
       const rect = hero.getBoundingClientRect();
-      if (rect.bottom > 0 && rect.top < window.innerHeight) {
+      if (videoStarted && rect.bottom > 0 && rect.top < window.innerHeight) {
         safePlay();
       }
     }
