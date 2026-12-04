@@ -79,9 +79,9 @@ async function run() {
   assert(home.text.includes('data-theme="dark"') && home.text.includes('in_theme_v2'), 'Default theme mode is Dark across fresh and returning browsers');
   assert(
     home.text.includes('rel="canonical" href="https://island-nutrition.co/"')
-      && home.text.includes('https://island-nutrition.co/uploads/product_whey-x3-chocolate-muffin.png')
+      && home.text.includes('https://island-nutrition.co/assets/images/og-cover.jpg')
       && home.text.includes('"@type": "Organization"'),
-    'Home page includes canonical URL, absolute og:image, and Organization/WebSite JSON-LD'
+    'Home page includes canonical URL, absolute og:image cover, and Organization/WebSite JSON-LD'
   );
   assert(home.headers['x-content-type-options'] === 'nosniff', 'X-Content-Type-Options: nosniff header set');
   assert(home.headers['x-frame-options'] === 'SAMEORIGIN', 'X-Frame-Options: SAMEORIGIN header set');

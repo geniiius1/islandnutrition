@@ -437,7 +437,7 @@ function renderProductPageHtml(req, res) {
     const desc = (product.short_description || product.description || 'Explore nutrition facts, ingredients, and available flavors at Island Nutrition.').slice(0, 200);
     const imageUrl = product.primary_image
       ? `${baseUrl}${product.primary_image}`
-      : `${baseUrl}/assets/images/island-logo-white.png`;
+      : `${baseUrl}/assets/images/og-cover.jpg`;
     const canonicalUrl = `${baseUrl}/product.html?id=${product.id}`;
 
     const extraProps = [
@@ -546,7 +546,7 @@ function renderCategoryPageHtml(req, res) {
     const baseUrl = getBaseUrl(req);
     const title = `${category.name} Supplements - Island Nutrition`;
     const desc = (category.description || `Browse Island Nutrition ${category.name} supplements crafted in Sweden for peak performance.`).slice(0, 200);
-    const imgPath = category.image || category.preview_image || '/assets/images/island-logo-white.png';
+    const imgPath = category.image || category.preview_image || '/assets/images/og-cover.jpg';
     const imageUrl = `${baseUrl}${imgPath}`;
     const canonicalUrl = `${baseUrl}/category.html?id=${category.id}`;
 
