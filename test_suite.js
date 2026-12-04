@@ -9,7 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { generateTotpCode } = require('./security');
 
-const BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:3000';
+const BASE_URL = process.env.TEST_BASE_URL || process.env.BASE_URL || 'http://localhost:3000';
 let passed = 0;
 let failed = 0;
 
@@ -423,7 +423,7 @@ async function run() {
   // Optional 2FA full round-trip: setup -> enable -> challenge login -> verify TOTP -> disable
   const setup2fa = await request('/api/admin/2fa/setup', { method: 'POST', headers: authHeaders() });
   assert(
-    setup2fa.status === 200 && Boolean(setup2fa.json?.secret) && String(setup2fa.json?.qrDataUrl || '').startsWith('data:image/png;base64,'),
+    setup2fa.status === 200 && Boolean(setup2fa.json?.secret) && /^data:image\/(png|svg\+xml);base64,/.test(String(setup2fa.json?.qrDataUrl || '')),
     'POST /api/admin/2fa/setup generates TOTP secret and local QR code'
   );
   const liveTotp = generateTotpCode(setup2fa.json.secret);

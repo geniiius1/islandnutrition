@@ -7,3 +7,7 @@ data/*.sqlite.tmp
 Thumbs.db
 *.mov
 gym.mov
+.wrangler/
+cloudflare/seed_data.sql
+cloudflare/seed_uploads/
+worker/admin_assets.js

@@ -1,0 +1,51 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "island-nutrition",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": [
+      "/",
+      "/product",
+      "/product.html",
+      "/category",
+      "/category.html",
+      "/products",
+      "/about",
+      "/contact",
+      "/robots.txt",
+      "/sitemap.xml",
+      "/health",
+      "/api/*",
+      "/uploads/*"
+    ]
+  },
+  "vars": {
+    "SITE_URL": "https://island-nutrition.co"
+  },
+  "routes": [
+    { "pattern": "island-nutrition.co", "custom_domain": true },
+    { "pattern": "www.island-nutrition.co", "custom_domain": true }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "island-nutrition-db",
+      "database_id": "0fda23b9-7433-4461-852f-20c2065755f5"
+    }
+  ]
+  // Optional: Enable Cloudflare R2 (10 GB/month free, up to 50 MB per photo) by uncommenting below
+  // after running: npx wrangler r2 bucket create island-nutrition-uploads
+  // "r2_buckets": [
+  //   {
+  //     "binding": "UPLOADS",
+  //     "bucket_name": "island-nutrition-uploads"
+  //   }
+  // ]
+}
+

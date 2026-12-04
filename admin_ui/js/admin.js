@@ -4278,6 +4278,11 @@ function renderInquiriesList(list) {
     const cleanPhone = String(inq.phone || '').replace(/[^0-9+]/g, '');
     const waDigits = cleanPhone.replace(/\+/g, '');
 
+    const rawMsg = String(inq.message || '').trim();
+    const topicMatch = rawMsg.match(/^\[([^\]]{2,60})\]\s*([\s\S]*)$/);
+    const msgTopic = topicMatch ? topicMatch[1].trim() : '';
+    const msgBody = topicMatch ? topicMatch[2].trim() : rawMsg;
+
     return `
       <div class="inquiry-card ${safeStatus}" id="inquiry-card-${Number(inq.id)}">
         <div class="inquiry-header">
@@ -4285,16 +4290,16 @@ function renderInquiriesList(list) {
             <div class="inquiry-avatar">${escHTML(initial)}</div>
             <div class="inquiry-sender-meta">
               <h4>
-                ${escHTML(inq.name)}
+                <span>${escHTML(inq.name)}</span>
                 ${inq.company ? `<span class="inquiry-company-tag"><i class="fa-solid fa-building"></i> ${escHTML(inq.company)}</span>` : ''}
               </h4>
-              <span class="inquiry-time"><i class="fa-regular fa-clock" style="margin-right:4px;"></i>${formatDate(inq.created_at)}</span>
+              <span class="inquiry-time"><i class="fa-regular fa-clock"></i> ${formatDate(inq.created_at)}</span>
             </div>
           </div>
 
           <div class="inquiry-badges">
             <span class="inquiry-status-pill ${safeStatus}">
-              <i class="fa-solid fa-circle" style="font-size:0.5rem;"></i>
+              <i class="fa-solid fa-circle" style="font-size:0.48rem;"></i>
               ${escHTML(statusLabel)}
             </span>
           </div>
@@ -4302,7 +4307,7 @@ function renderInquiriesList(list) {
 
         <div class="inquiry-details-row">
           <a href="mailto:${encodeURIComponent(inq.email || '')}?subject=Re:%20Island%20Nutrition%20Inquiry" class="inquiry-contact-link" title="Send email">
-            <i class="fa-regular fa-envelope" style="color:var(--admin-accent);"></i> ${escHTML(inq.email)}
+            <i class="fa-regular fa-envelope inquiry-contact-icon--mail"></i> ${escHTML(inq.email)}
           </a>
           ${inq.email ? `
             <button type="button" class="inquiry-contact-link inquiry-copy-btn" onclick="copyToClipboard('${escHTML(inq.email)}', 'Email copied')" title="Copy email address">
@@ -4311,17 +4316,20 @@ function renderInquiriesList(list) {
           ` : ''}
           ${inq.phone ? `
             <a href="tel:${escHTML(cleanPhone)}" class="inquiry-contact-link" title="Call phone">
-              <i class="fa-solid fa-phone" style="color:#10b981;"></i> ${escHTML(inq.phone)}
+              <i class="fa-solid fa-phone inquiry-contact-icon--phone"></i> ${escHTML(inq.phone)}
             </a>
             ${waDigits ? `
-              <a href="https://wa.me/${escHTML(waDigits)}" target="_blank" rel="noopener noreferrer" class="inquiry-contact-link" title="Chat on WhatsApp" style="color:#25d366;">
+              <a href="https://wa.me/${escHTML(waDigits)}" target="_blank" rel="noopener noreferrer" class="inquiry-contact-link inquiry-wa-link" title="Chat on WhatsApp">
                 <i class="fa-brands fa-whatsapp"></i> WhatsApp
               </a>
             ` : ''}
           ` : ''}
         </div>
 
-        <div class="inquiry-message-box">${escHTML(inq.message)}</div>
+        <div class="inquiry-message-box">
+          ${msgTopic ? `<div class="inquiry-topic-chip"><i class="fa-solid fa-tag"></i> ${escHTML(msgTopic)}</div>` : ''}
+          <div class="inquiry-message-text">${escHTML(msgBody)}</div>
+        </div>
 
         <div class="inquiry-actions">
           <div class="inquiry-actions-group">
