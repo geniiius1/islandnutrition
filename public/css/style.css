@@ -6435,16 +6435,46 @@ select.inquiry-input option {
   background: #ffffff;
 }
 
-/* Footer Instagram / Social Handle Link */
-.footer-social-link {
-  display: inline-flex;
+/* Footer Outlined Circular Social Icon Row (Facebook, Instagram, etc.) */
+.footer-social-circles {
+  display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 12px;
+  margin-bottom: 16px;
 }
 
-.footer-social-link i {
-  font-size: 1.05rem;
+.footer-social-circle {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1.5px solid var(--text-muted);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
   line-height: 1;
+  background: transparent;
+  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+}
+
+.footer-social-circle:hover {
+  color: var(--text-primary);
+  border-color: var(--text-primary);
+  background: var(--bg-surface);
+  transform: translateY(-2px);
+}
+
+.footer-social-circle i {
+  font-size: 1rem;
+  line-height: 1;
+}
+
+@media (max-width: 768px) {
+  .footer-social-circles {
+    justify-content: center;
+  }
 }
 
 @media (max-width: 768px) {

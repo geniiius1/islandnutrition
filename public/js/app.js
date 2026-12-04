@@ -209,6 +209,22 @@ function parseInstagramSetting(raw) {
   };
 }
 
+function parseFacebookSetting(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const val = raw.trim();
+  if (!val || val === '#') return null;
+
+  if (/^https?:\/\/(?:www\.|m\.)?(?:facebook|fb)\.com\//i.test(val)) {
+    return { url: val, label: 'Facebook' };
+  }
+  const handle = val.replace(/^@+/, '').replace(/\/+$/, '').trim();
+  if (!handle || !/^[A-Za-z0-9._-]{1,80}$/.test(handle)) return null;
+  return {
+    url: `https://www.facebook.com/${encodeURIComponent(handle)}/`,
+    label: `Facebook (@${handle})`
+  };
+}
+
 async function initSiteSettings() {
   try {
     const settings = await api('/api/settings');
@@ -227,25 +243,45 @@ async function initSiteSettings() {
       ? settings.contact_phone.trim()
       : '';
 
+    const fb = parseFacebookSetting(settings.facebook);
     const ig = parseInstagramSetting(settings.instagram);
     const isValidSocialUrl = (u) => u && u !== '#' && /^https?:\/\//i.test(u.trim());
 
-    document.querySelectorAll('.footer-col ul').forEach(ul => {
-      const items = [];
-      if (ig) {
-        items.push(`<li><a href="${escHTML(ig.url)}" target="_blank" rel="noopener noreferrer" class="footer-social-link"><i class="fa-brands fa-instagram" aria-hidden="true"></i> <span>${escHTML(ig.handle)}</span></a></li>`);
+    document.querySelectorAll('.footer-col').forEach(col => {
+      const ul = col.querySelector('ul');
+      if (!ul) return;
+
+      // Render circular outlined social icons directly beneath Connect and above email
+      const socialLinks = [];
+      if (fb) {
+        socialLinks.push(`<a href="${escHTML(fb.url)}" target="_blank" rel="noopener noreferrer" class="footer-social-circle" aria-label="${escHTML(fb.label)}" title="${escHTML(fb.label)}"><i class="fa-brands fa-facebook-f" aria-hidden="true"></i></a>`);
       }
+      if (ig) {
+        socialLinks.push(`<a href="${escHTML(ig.url)}" target="_blank" rel="noopener noreferrer" class="footer-social-circle" aria-label="Instagram (${escHTML(ig.handle)})" title="Instagram (${escHTML(ig.handle)})"><i class="fa-brands fa-instagram" aria-hidden="true"></i></a>`);
+      }
+      if (isValidSocialUrl(settings.twitter)) {
+        socialLinks.push(`<a href="${escHTML(settings.twitter.trim())}" target="_blank" rel="noopener noreferrer" class="footer-social-circle" aria-label="X / Twitter" title="X / Twitter"><i class="fa-brands fa-x-twitter" aria-hidden="true"></i></a>`);
+      }
+
+      let circlesEl = col.querySelector('.footer-social-circles');
+      if (socialLinks.length > 0) {
+        if (!circlesEl) {
+          circlesEl = document.createElement('div');
+          circlesEl.className = 'footer-social-circles';
+          circlesEl.setAttribute('aria-label', 'Social media');
+          col.insertBefore(circlesEl, ul);
+        }
+        circlesEl.innerHTML = socialLinks.join('');
+      } else if (circlesEl) {
+        circlesEl.remove();
+      }
+
+      const items = [];
       if (email) {
         items.push(`<li><a href="mailto:${escHTML(email)}">${escHTML(email)}</a></li>`);
       }
       if (phone) {
         items.push(`<li><a href="tel:${escHTML(phone.replace(/\s+/g, ''))}">${escHTML(phone)}</a></li>`);
-      }
-      if (isValidSocialUrl(settings.facebook)) {
-        items.push(`<li><a href="${escHTML(settings.facebook.trim())}" target="_blank" rel="noopener noreferrer" class="footer-social-link"><i class="fa-brands fa-facebook" aria-hidden="true"></i> <span>Facebook</span></a></li>`);
-      }
-      if (isValidSocialUrl(settings.twitter)) {
-        items.push(`<li><a href="${escHTML(settings.twitter.trim())}" target="_blank" rel="noopener noreferrer" class="footer-social-link"><i class="fa-brands fa-x-twitter" aria-hidden="true"></i> <span>X / Twitter</span></a></li>`);
       }
       items.push(`<li><a href="/contact.html">Wholesale &amp; Inquiries</a></li>`);
       ul.innerHTML = items.join('');

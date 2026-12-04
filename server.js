@@ -1802,7 +1802,7 @@ async function startServer() {
     contact_email: 'info@island-nutrition.co',
     contact_phone: '',
     instagram: '@island_nutrition',
-    facebook: '',
+    facebook: 'https://www.facebook.com/island_nutrition/',
     twitter: ''
   };
 

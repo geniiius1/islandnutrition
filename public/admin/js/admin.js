@@ -3196,8 +3196,9 @@ async function loadSettingsPage(container) {
                 <small style="display:block;margin-top:4px;opacity:0.7;font-size:0.76rem;">Enter a handle like @island_nutrition or a full Instagram link.</small>
               </div>
               <div class="form-group">
-                <label for="setting-facebook">Facebook URL</label>
-                <input type="url" id="setting-facebook" value="${escHTML(settings.facebook && settings.facebook !== '#' ? settings.facebook : '')}" placeholder="https://facebook.com/...">
+                <label for="setting-facebook"><i class="fa-brands fa-facebook-f" style="margin-right:5px;"></i>Facebook Username / URL</label>
+                <input type="text" id="setting-facebook" value="${escHTML(settings.facebook && settings.facebook !== '#' ? settings.facebook : '')}" placeholder="@island_nutrition or https://facebook.com/...">
+                <small style="display:block;margin-top:4px;opacity:0.7;font-size:0.76rem;">Shown as a circular Facebook button under Connect in the footer.</small>
               </div>
               <div class="form-group">
                 <label for="setting-twitter">X / Twitter URL</label>
