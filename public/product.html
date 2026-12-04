@@ -6,11 +6,13 @@
   <title>Product - Island Nutrition</title>
   <meta name="description" content="View product details, nutrition facts, ingredients, and available flavors at Island Nutrition.">
   <link rel="icon" type="image/png" href="/assets/images/favicon.png">
+  <meta name="theme-color" content="#070709">
   <script>
     (function() {
       try {
-        var s = localStorage.getItem('in_theme') || 'dark';
-        document.documentElement.setAttribute('data-theme', s);
+        localStorage.removeItem('in_theme');
+        var s = localStorage.getItem('in_theme_v2');
+        document.documentElement.setAttribute('data-theme', (s === 'light' || s === 'dark') ? s : 'dark');
       } catch(e) {}
     })();
   </script>
@@ -22,7 +24,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></noscript>
-  <link rel="stylesheet" href="/css/style.css?v=20.0">
+  <link rel="stylesheet" href="/css/style.css?v=22.0">
 </head>
 <body>
 
@@ -107,7 +109,7 @@
 
   <button class="back-to-top" aria-label="Back to top"><i class="fa-solid fa-arrow-up"></i></button>
 
-  <script src="/js/app.js?v=20.0"></script>
+  <script src="/js/app.js?v=22.0"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
       loadProductDetail();

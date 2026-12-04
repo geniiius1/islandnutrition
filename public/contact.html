@@ -5,18 +5,55 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Contact Us - Island Nutrition</title>
   <meta name="description" content="Get in touch with Island Nutrition. Ask about our supplement showroom, product specifications, or wholesale partnerships.">
+  <link rel="canonical" href="https://island-nutrition.co/contact.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Island Nutrition">
+  <meta property="og:url" content="https://island-nutrition.co/contact.html">
   <meta property="og:title" content="Contact Island Nutrition - Product & Wholesale Inquiries">
   <meta property="og:description" content="Reach out to Island Nutrition for supplement specifications, distributor opportunities, or wholesale partnerships.">
-  <meta property="og:image" content="/assets/images/island-logo-white.png">
+  <meta property="og:image" content="https://island-nutrition.co/assets/images/island-logo-white.png">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://island-nutrition.co/assets/images/island-logo-white.png">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Why are prices not listed on the website?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Island Nutrition operates as a specialized product showroom and catalog focusing on formulations, ingredients, lab testing standards, and flavor profiles. For purchasing details and authorized retail distributors, contact our team."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can retail stores stock Island Nutrition products?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes, we partner with verified gyms, supplement retailers, and sports wellness centers worldwide. Reach out via the contact form under Distributor & Wholesale Partnership."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Are all supplement ingredients lab-tested?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Every single batch goes through rigorous third-party testing for purity, potency, and absence of banned substances. Detailed nutritional profiles and ingredients are listed on each product page."
+          }
+        }
+      ]
+    }
+  </script>
   <link rel="icon" type="image/png" href="/assets/images/favicon.png">
+  <meta name="theme-color" content="#070709">
   <script>
     (function() {
       try {
-        var s = localStorage.getItem('in_theme') || 'dark';
-        document.documentElement.setAttribute('data-theme', s);
+        localStorage.removeItem('in_theme');
+        var s = localStorage.getItem('in_theme_v2');
+        document.documentElement.setAttribute('data-theme', (s === 'light' || s === 'dark') ? s : 'dark');
       } catch(e) {}
     })();
   </script>
@@ -28,7 +65,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></noscript>
-  <link rel="stylesheet" href="/css/style.css?v=20.0">
+  <link rel="stylesheet" href="/css/style.css?v=22.0">
 </head>
 <body>
 
@@ -44,7 +81,7 @@
         <a href="/" class="nav-link">Home</a>
         <a href="/products.html" class="nav-link">Products</a>
         <a href="/about.html" class="nav-link">About</a>
-        <a href="/contact.html" class="nav-link active">Contact</a>
+        <a href="/contact.html" class="nav-link active" aria-current="page">Contact</a>
         <button class="nav-search-btn" aria-label="Search products" title="Search products">
           <i class="fa-solid fa-magnifying-glass"></i>
         </button>
@@ -71,9 +108,9 @@
   <!-- Page Header -->
   <div class="page-header">
     <div class="container">
-      <span class="section-label animate-on-scroll">Get In Touch</span>
-      <h1 class="animate-on-scroll">Contact <span class="text-gradient">Island Nutrition</span></h1>
-      <p class="animate-on-scroll">Have questions about our supplement lineup or specifications? We're here to help.</p>
+      <span class="section-label">Get In Touch</span>
+      <h1>Contact <span class="text-gradient">Island Nutrition</span></h1>
+      <p>Have questions about our supplement lineup or specifications? We're here to help.</p>
     </div>
   </div>
 
@@ -88,6 +125,10 @@
         </div>
 
         <form id="contact-form" class="inquiry-form" onsubmit="handleInquirySubmit(event)">
+          <div class="inquiry-honeypot" aria-hidden="true">
+            <label for="contact-website">Website</label>
+            <input type="text" id="contact-website" name="website" tabindex="-1" autocomplete="off">
+          </div>
           <div class="inquiry-form-grid">
             <div class="inquiry-field-group">
               <label for="contact-name" class="inquiry-field-label">Your Name *</label>
@@ -223,6 +264,6 @@
 
   <button class="back-to-top" aria-label="Back to top"><i class="fa-solid fa-arrow-up"></i></button>
 
-  <script src="/js/app.js?v=20.0"></script>
+  <script src="/js/app.js?v=22.0"></script>
 </body>
 </html>

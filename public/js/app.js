@@ -20,10 +20,13 @@ function sanitizeHexColor(val, fallback = '#10b981') {
 }
 
 // ===== THEME CONTROLLER =====
-const THEME_STORAGE_KEY = 'in_theme';
+const THEME_STORAGE_KEY = 'in_theme_v2';
 
 function getCurrentTheme() {
   try {
+    if (localStorage.getItem('in_theme') !== null) {
+      localStorage.removeItem('in_theme');
+    }
     const stored = localStorage.getItem(THEME_STORAGE_KEY);
     if (stored === 'light' || stored === 'dark') return stored;
   } catch (e) {}
@@ -105,32 +108,70 @@ document.addEventListener('DOMContentLoaded', () => {
   initNavbar();
   initNavSearch();
   initSiteSettings();
+  initDynamicStats();
+  initContactPrefill();
   initScrollAnimations();
   initBackToTop();
 });
+
+async function initDynamicStats() {
+  const prodStatEls = document.querySelectorAll('[data-dynamic-stat="products"]');
+  const catStatEls = document.querySelectorAll('[data-dynamic-stat="categories"]');
+  if (!prodStatEls.length && !catStatEls.length) return;
+  try {
+    const [prods, cats] = await Promise.all([
+      prodStatEls.length ? api('/api/products') : Promise.resolve(null),
+      catStatEls.length ? api('/api/categories') : Promise.resolve(null)
+    ]);
+    if (Array.isArray(prods) && prods.length > 0) {
+      prodStatEls.forEach(el => { el.textContent = String(prods.length); });
+    }
+    if (Array.isArray(cats) && cats.length > 0) {
+      catStatEls.forEach(el => { el.textContent = String(cats.length); });
+    }
+  } catch (_) {}
+}
+
+function initContactPrefill() {
+  const form = document.getElementById('contact-form');
+  if (!form) return;
+  const params = new URLSearchParams(window.location.search);
+  const productName = (params.get('product') || '').trim();
+  if (!productName) return;
+  const topicSel = document.getElementById('contact-topic');
+  const msgEl = document.getElementById('contact-message');
+  if (topicSel) topicSel.value = 'Product Information';
+  if (msgEl && !msgEl.value.trim()) {
+    msgEl.value = `Hello Island Nutrition team, I would like more information about ${productName}.`;
+  }
+}
 
 function initNavbar() {
   const navbar = document.querySelector('.navbar');
   const navToggle = document.querySelector('.nav-toggle');
   const navLinks = document.querySelector('.nav-links');
 
-  // Scroll effect (throttled with rAF for 60fps scrolling)
+  // Scroll effect (throttled with rAF for 60fps scrolling). Keep subpage navbars solid at all times.
   if (navbar) {
+    const isHeroPage = document.body.classList.contains('home-video-hero');
     let scrollTicking = false;
+    const syncNavScroll = () => {
+      if (!isHeroPage || window.scrollY > 50) {
+        navbar.classList.add('scrolled');
+      } else {
+        navbar.classList.remove('scrolled');
+      }
+    };
     window.addEventListener('scroll', () => {
       if (!scrollTicking) {
         scrollTicking = true;
         window.requestAnimationFrame(() => {
-          if (window.scrollY > 50) {
-            navbar.classList.add('scrolled');
-          } else {
-            navbar.classList.remove('scrolled');
-          }
+          syncNavScroll();
           scrollTicking = false;
         });
       }
     }, { passive: true });
-    if (window.scrollY > 50) navbar.classList.add('scrolled');
+    syncNavScroll();
   }
 
   // Mobile toggle
@@ -364,7 +405,7 @@ function initNavSearch() {
   }
 
   function renderProductRow(p) {
-    const img = p.primary_image ? `${escHTML(p.primary_image)}?v=19.0` : '/assets/images/island-logo-white.png';
+    const img = p.primary_image ? `${escHTML(p.primary_image)}?v=22.0` : '/assets/images/island-logo-white.png';
     const spec = p.flavor_name ? `${p.flavor_name} • ${p.weight || ''}` : (p.weight || '');
     const flavorParam = (p.is_flavor_variant && p.flavor_index !== undefined)
       ? `&flavor=${encodeURIComponent(p.flavor_index)}`
@@ -560,6 +601,11 @@ function initScrollAnimations() {
 
   document.querySelectorAll('.animate-on-scroll:not(.animated)').forEach(el => {
     if (el.closest('.carousel-track') || el.closest('.carousel-viewport')) {
+      el.classList.add('animated');
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    if (rect.top < window.innerHeight * 0.98 && rect.bottom > 0) {
       el.classList.add('animated');
       return;
     }
@@ -841,7 +887,7 @@ function renderProductCardHtml(product, i = 0) {
       ${flavorBadgeHtml}
       <div class="product-card-image">
         ${product.primary_image
-          ? `<img src="${escHTML(product.primary_image)}?v=19.0" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
+          ? `<img src="${escHTML(product.primary_image)}?v=22.0" alt="${escHTML(altText)}" class="${giantImgClass}" style="--img-scale:${clampImageScale(product.image_scale)}" loading="lazy">`
           : `<div class="no-image"><i class="fa-solid fa-box"></i></div>`
         }
       </div>
@@ -920,8 +966,16 @@ async function loadProductsPage() {
       filtersContainer.querySelectorAll('.filter-pill').forEach(pill => {
         pill.addEventListener('click', () => {
           activeCategory = pill.getAttribute('data-category');
+          const activeSlug = pill.getAttribute('data-slug') || '';
           filtersContainer.querySelectorAll('.filter-pill').forEach(p => p.classList.remove('active'));
           pill.classList.add('active');
+          try {
+            const nextUrl = new URL(window.location.href);
+            if (activeCategory === 'all') nextUrl.searchParams.delete('category');
+            else nextUrl.searchParams.set('category', activeSlug || activeCategory);
+            nextUrl.searchParams.delete('cat');
+            history.replaceState(null, '', nextUrl.pathname + nextUrl.search);
+          } catch (_) {}
           renderFilteredGrid();
         });
       });
@@ -1111,9 +1165,13 @@ async function loadProductDetail() {
     if (initialImgIndex < 0) initialImgIndex = 0;
     const primaryImage = sortedImages[initialImgIndex] || null;
 
-    window.__productImages = sortedImages.map(img => `${img.image_path}?v=19.0`);
+    window.__productImages = sortedImages.map(img => `${img.image_path}?v=22.0`);
     window.__productImageScales = sortedImages.map(img => clampImageScale(img.display_scale));
     window.__galleryIndex = initialImgIndex;
+
+    const productCategoriesList = (Array.isArray(product.category_ids) && Array.isArray(product.category_names) && product.category_ids.length > 0)
+      ? product.category_ids.map((cid, idx) => ({ id: cid, name: product.category_names[idx] || '' })).filter(c => c.name)
+      : (product.category_name ? [{ id: product.category_id, name: product.category_name }] : []);
 
     const nfObj = product.nutrition_facts || null;
     const hasNutrition = Boolean((nfObj && Array.isArray(nfObj.tables) && nfObj.tables.length > 0) || (Array.isArray(product.specs) && product.specs.length > 0));
@@ -1136,7 +1194,7 @@ async function loadProductDetail() {
             ` : ''}
             <div class="product-gallery-stage">
               <img id="main-product-image"
-                src="${primaryImage ? `${escHTML(primaryImage.image_path)}?v=19.0` : '/assets/images/island-logo-white.png'}"
+                src="${primaryImage ? `${escHTML(primaryImage.image_path)}?v=22.0` : '/assets/images/island-logo-white.png'}"
                 alt="${escHTML(product.name)}"
                 style="--img-scale:${window.__productImageScales[initialImgIndex] || 1}">
             </div>
@@ -1151,7 +1209,7 @@ async function loadProductDetail() {
               ${sortedImages.map((img, i) => `
                 <button type="button" class="product-gallery-thumb ${i === initialImgIndex ? 'active' : ''}"
                      onclick="galleryGoTo(${i})" aria-label="View product image ${i + 1}">
-                  <img src="${escHTML(img.image_path)}?v=19.0" alt="${escHTML(product.name)} view ${i + 1}">
+                  <img src="${escHTML(img.image_path)}?v=22.0" alt="${escHTML(product.name)} view ${i + 1}">
                 </button>
               `).join('')}
             </div>
@@ -1170,9 +1228,13 @@ async function loadProductDetail() {
             <span>${escHTML(product.name)}</span>
           </div>
 
-          <a href="/category.html?id=${encodeURIComponent(product.category_id)}" class="product-category-link">
-            ${escHTML(product.category_name)}
-          </a>
+          <div class="product-category-links">
+            ${productCategoriesList.map(cat => `
+              <a href="/category.html?id=${encodeURIComponent(cat.id)}" class="product-category-link">
+                ${escHTML(cat.name)}
+              </a>
+            `).join('')}
+          </div>
 
           <h1>${escHTML(product.name)}</h1>
 
@@ -1209,6 +1271,14 @@ async function loadProductDetail() {
               </div>
             </div>
           ` : ''}
+
+          <div class="product-inquiry-cta-wrap">
+            <a href="/contact.html?product=${encodeURIComponent(displayTitleName)}" class="btn btn-secondary product-inquiry-cta">
+              <i class="fa-regular fa-envelope"></i>
+              <span>Inquire About This Product</span>
+              <i class="fa-solid fa-arrow-right"></i>
+            </a>
+          </div>
 
           <!-- Tabs -->
           ${(hasNutrition || hasIngredients || hasUsage) ? `
@@ -1255,6 +1325,17 @@ async function loadProductDetail() {
     `;
 
     initScrollAnimations();
+
+    // Keyboard navigation for multi-image galleries
+    if (sortedImages.length > 1 && !window.__productGalleryKeysBound) {
+      window.__productGalleryKeysBound = true;
+      window.addEventListener('keydown', (e) => {
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+        if (document.querySelector('.search-modal-backdrop.open')) return;
+        if (e.key === 'ArrowLeft') galleryPrev();
+        else if (e.key === 'ArrowRight') galleryNext();
+      });
+    }
 
     // Activate requested flavor deep-link (?flavor=index or ?flavor=Name)
     const flavorParam = params.get('flavor');
@@ -1832,6 +1913,7 @@ async function handleInquirySubmit(e) {
     phone: (formData.get('phone') || form.querySelector('[name="phone"]')?.value || '').trim(),
     email: (formData.get('email') || form.querySelector('[name="email"]')?.value || '').trim(),
     company: (formData.get('company') || form.querySelector('[name="company"]')?.value || '').trim(),
+    website: (formData.get('website') || form.querySelector('[name="website"]')?.value || '').trim(),
     message: topic && rawMessage ? `[${topic}] ${rawMessage}` : rawMessage
   };
 
@@ -1968,12 +2050,22 @@ async function initHeroSlider() {
 
   function getProductColor(p) {
     if (p.flavors && p.flavors.length > 0 && p.flavors[0].color_code) {
-      const raw = sanitizeHexColor(p.flavors[0].color_code, '#06d6a0');
-      const c = raw.toLowerCase();
-      if (c === '#000000' || c === '#ffffff' || c === '#451a03' || c === '#78350f' || c === '#e2e8f0') {
-        return '#06d6a0';
+      const raw = sanitizeHexColor(p.flavors[0].color_code, '');
+      if (raw) {
+        let hex = raw.slice(1);
+        if (hex.length === 3) hex = hex.split('').map(c => c + c).join('');
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+        // Skip muddy dark browns, near-blacks, grays, or near-whites so the hero badge & aura always look crisp
+        if (lum >= 0.34 && lum <= 0.88 && sat >= 0.35) {
+          return raw;
+        }
       }
-      return raw;
     }
     const catSlug = (p.category_slug || '').toLowerCase();
     if (catSlug.includes('pre-workout') || catSlug.includes('performance') || catSlug.includes('pwo')) return '#84cc16';
@@ -2021,7 +2113,7 @@ async function initHeroSlider() {
       }
 
       if (productImg && p.primary_image) {
-        productImg.src = `${p.primary_image}?v=19.0`;
+        productImg.src = `${p.primary_image}?v=22.0`;
         productImg.alt = p.name;
         productImg.style.setProperty('--img-scale', String(imageScaleForPath(p.images, p.primary_image)));
         productImg.classList.toggle('hero-img--giant', isHeavyProduct(p));
@@ -2137,7 +2229,7 @@ async function initHeroSlider() {
     const nextProd = products[(idx + 1) % products.length];
     if (nextProd && nextProd.primary_image) {
       const img = new Image();
-      img.src = `${nextProd.primary_image}?v=19.0`;
+      img.src = `${nextProd.primary_image}?v=22.0`;
     }
   }
 

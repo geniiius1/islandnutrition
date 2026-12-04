@@ -6499,4 +6499,45 @@ select.inquiry-input option {
   .hero-bg-video {
     transition: none;
   }
+  .animate-on-scroll {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+}
+
+/* Multi-category pills & product inquiry CTA */
+.product-category-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: var(--space-4);
+}
+.product-info .product-category-links .product-category-link {
+  margin-bottom: 0;
+}
+
+.product-inquiry-cta-wrap {
+  margin-bottom: var(--space-8);
+}
+.product-inquiry-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 22px;
+  border-radius: var(--radius-full);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+/* Visually hidden anti-spam honeypot field */
+.inquiry-honeypot {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
 }

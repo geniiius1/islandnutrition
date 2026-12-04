@@ -7,6 +7,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { generateTotpCode } = require('./security');
 
 const BASE_URL = process.env.TEST_BASE_URL || 'http://localhost:3000';
 let passed = 0;
@@ -75,8 +76,19 @@ async function run() {
   console.log('\n[1] Security Headers, SEO & SSR Product Pages');
   const home = await request('/');
   assert(home.status === 200, 'Home page (/) returns 200 OK');
+  assert(home.text.includes('data-theme="dark"') && home.text.includes('in_theme_v2'), 'Default theme mode is Dark across fresh and returning browsers');
+  assert(
+    home.text.includes('rel="canonical" href="https://island-nutrition.co/"')
+      && home.text.includes('https://island-nutrition.co/uploads/product_whey-x3-chocolate-muffin.png')
+      && home.text.includes('"@type": "Organization"'),
+    'Home page includes canonical URL, absolute og:image, and Organization/WebSite JSON-LD'
+  );
   assert(home.headers['x-content-type-options'] === 'nosniff', 'X-Content-Type-Options: nosniff header set');
   assert(home.headers['x-frame-options'] === 'SAMEORIGIN', 'X-Frame-Options: SAMEORIGIN header set');
+  const health = await request('/health');
+  assert(health.status === 200 && health.json?.status === 'ok' && health.json?.db === 'ready', 'GET /health reports server & SQLite ready');
+  const aboutPage = await request('/about.html');
+  assert(aboutPage.status === 200 && aboutPage.text.includes('data-dynamic-stat="categories">8<'), 'About page shows accurate 8 Categories with live stat sync');
   assert(home.text.includes('href="/product.html?slug=whey-x3-chocolate-muffin"'), 'Hero Slide 1 links to Whey X3 Chocolate Muffin');
   assert(home.text.includes('hero-bg-video') && home.text.includes('/assets/video/hero-gym-desktop.mp4'), 'Home hero embeds optimized adaptive background video');
   assert(!home.text.includes('hero-video-toggle'), 'Hero video has zero play/pause toggle button');
@@ -98,7 +110,7 @@ async function run() {
   );
 
   const robots = await request('/robots.txt');
-  assert(robots.status === 200 && robots.text.includes('Disallow: /admin/'), '/robots.txt serves crawl rules');
+  assert(robots.status === 200 && robots.text.includes('Disallow: /api/') && !robots.text.includes('/admin/'), '/robots.txt serves crawl rules without advertising admin URL');
 
   const sitemap = await request('/sitemap.xml');
   assert(sitemap.status === 200 && sitemap.text.includes('product.html?id='), '/sitemap.xml lists product URLs');
@@ -114,6 +126,10 @@ async function run() {
 
   const legacySlug = await request('/product.html?slug=whey-x3');
   assert(legacySlug.status === 301 && legacySlug.headers.location === `/product.html?id=${choco.id}`, 'Legacy slug ?slug=whey-x3 redirects to Chocolate Muffin');
+
+  const missingProd = await request('/product.html?slug=definitely-missing-product-xyz');
+  const missingCat = await request('/category.html?slug=definitely-missing-category-xyz');
+  assert(missingProd.status === 404 && missingCat.status === 404, 'Nonexistent product & category URLs return true HTTP 404 (no soft-404)');
 
   // 2. productsDetails catalog
   console.log('\n[2] Catalog from productsDetails');
@@ -297,18 +313,40 @@ async function run() {
   assert(!appJs.includes('gallery-counter'), 'Product detail gallery has zero 1/3 image counter pill (.gallery-counter removed)');
   assert(!appJs.includes('nf-origin-bar') && !appJs.includes('usage-storage-card') && !appJs.includes('usage-origin-footer'), 'Storefront has zero quality-badge/manufacturer/EAN/storage footer blocks');
 
-  // 5. Site Settings, Customer Inquiries & Admin Protection
-  console.log('\n[5] Inquiries, Site Settings & Admin CMS Round-Trip');
+  // 5. Site Settings, Customer Inquiries & Hardened Admin Security
+  console.log('\n[5] Inquiries, Site Settings & Hardened Admin Security');
   const settings = (await request('/api/settings')).json;
   assert(
     settings.contact_email === 'info@island-nutrition.co'
       && settings.instagram === '@island_nutrition'
-      && Boolean(settings.facebook && settings.facebook.includes('facebook.com')),
-    'Site settings have clean email, @island_nutrition Instagram handle, and Facebook link'
+      && Boolean(settings.facebook && settings.facebook.includes('facebook.com'))
+      && settings.admin_path === undefined,
+    'Public /api/settings exposes contact/social info without leaking admin_path'
   );
 
-  const unauthAdminHtml = await request('/admin/index.html');
-  assert(unauthAdminHtml.status === 302 && unauthAdminHtml.headers.location === '/admin/login.html', 'Unauthenticated /admin/index.html redirects to /admin/login.html');
+  // Stealth 404 on guessable admin probes
+  const probeAdmin = await request('/admin/index.html');
+  const probeLogin = await request('/admin/login.html');
+  const probeAdminJs = await request('/admin/js/admin.js');
+  const probeWp = await request('/wp-admin');
+  assert(
+    probeAdmin.status === 404 && probeLogin.status === 404 && probeAdminJs.status === 404 && probeWp.status === 404,
+    'Legacy & guessable admin URLs (/admin/*, /wp-admin) return stealth 404'
+  );
+
+  const privatePortalRedirect = await request('/in-portal');
+  assert(
+    privatePortalRedirect.status === 302 && privatePortalRedirect.headers.location === '/in-portal/login',
+    'Unauthenticated private portal (/in-portal) redirects to /in-portal/login'
+  );
+
+  const privateLoginHtml = await request('/in-portal/login');
+  assert(
+    privateLoginHtml.status === 200
+      && String(privateLoginHtml.headers['x-robots-tag'] || '').includes('noindex')
+      && !privateLoginHtml.text.includes('placeholder="admin"'),
+    'Private login page serves with X-Robots-Tag: noindex and zero default username hint'
+  );
 
   const unauthStats = await request('/api/admin/stats');
   assert(unauthStats.status === 401, 'Unauthenticated /api/admin/stats returns 401');
@@ -319,19 +357,36 @@ async function run() {
   });
   assert(badInquiry.status === 400, 'POST /api/inquiries rejects malformed email address');
 
+  const spamInquiry = await request('/api/inquiries', {
+    method: 'POST',
+    body: { name: 'Bot', email: 'bot@spam.test', message: 'Buy links', website: 'https://spam.example' }
+  });
+  assert(spamInquiry.status === 200 && spamInquiry.json?.success === true && !spamInquiry.json?.id, 'POST /api/inquiries silently drops honeypot bot submissions');
+
   const goodInquiry = await request('/api/inquiries', {
     method: 'POST',
     body: { name: 'Automated Suite', email: 'qa@island-nutrition.co', phone: '+46700000000', company: 'QA Lab', message: '[Product Information] E2E verification test' }
   });
   assert(goodInquiry.status === 200 && goodInquiry.json?.id, 'POST /api/inquiries stores valid inquiry');
 
-  // Login to clean up test inquiry and verify Admin stats
+  // Login to clean up test inquiry and verify Admin stats + CSRF + optional 2FA + custom portal path
+  const adminUsername = process.env.TEST_ADMIN_USER || process.env.ADMIN_INITIAL_USERNAME || 'admin';
+  const adminPassword = process.env.TEST_ADMIN_PASS || process.env.ADMIN_INITIAL_PASSWORD || 'admin123';
   const loginRes = await request('/api/admin/login', {
     method: 'POST',
-    body: { username: 'admin', password: process.env.ADMIN_INITIAL_PASSWORD || 'admin123' }
+    body: { username: adminUsername, password: adminPassword }
   });
-  assert(loginRes.status === 200 && loginRes.json?.success, 'POST /api/admin/login authenticates admin');
-  const cookie = (loginRes.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+  assert(loginRes.status === 200 && loginRes.json?.success && Boolean(loginRes.json?.csrfToken), 'POST /api/admin/login authenticates admin and issues per-session CSRF token');
+  let cookie = (loginRes.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+  let csrfToken = loginRes.json?.csrfToken || '';
+  const authHeaders = () => ({ Cookie: cookie, 'X-CSRF-Token': csrfToken });
+
+  // Verify CSRF protection blocks mutating request without X-CSRF-Token
+  const noCsrfRes = await request('/api/admin/inquiries/mark-all-read', {
+    method: 'PUT',
+    headers: { Cookie: cookie }
+  });
+  assert(noCsrfRes.status === 403, 'Mutating /api/admin/* without X-CSRF-Token is blocked with 403');
 
   const adminStats = await request('/api/admin/stats', { headers: { Cookie: cookie } });
   assert(
@@ -341,14 +396,14 @@ async function run() {
 
   const markAllReadRes = await request('/api/admin/inquiries/mark-all-read', {
     method: 'PUT',
-    headers: { Cookie: cookie }
+    headers: authHeaders()
   });
-  assert(markAllReadRes.status === 200 && markAllReadRes.json?.success, 'PUT /api/admin/inquiries/mark-all-read marks unread messages read');
+  assert(markAllReadRes.status === 200 && markAllReadRes.json?.success, 'PUT /api/admin/inquiries/mark-all-read succeeds with CSRF token');
 
   // Verify Admin can update contact_email, instagram, and facebook and restore cleanly
   const updateSettingsRes = await request('/api/admin/settings', {
     method: 'PUT',
-    headers: { Cookie: cookie },
+    headers: authHeaders(),
     body: { contact_email: 'qa-test@island-nutrition.co', instagram: 'island_nutrition_qa', facebook: 'https://www.facebook.com/island_nutrition_qa/' }
   });
   const updatedSettings = (await request('/api/settings')).json;
@@ -361,13 +416,83 @@ async function run() {
   );
   await request('/api/admin/settings', {
     method: 'PUT',
-    headers: { Cookie: cookie },
+    headers: authHeaders(),
     body: { contact_email: 'info@island-nutrition.co', instagram: '@island_nutrition', facebook: 'https://www.facebook.com/island_nutrition/' }
   });
 
+  // Optional 2FA full round-trip: setup -> enable -> challenge login -> verify TOTP -> disable
+  const setup2fa = await request('/api/admin/2fa/setup', { method: 'POST', headers: authHeaders() });
+  assert(
+    setup2fa.status === 200 && Boolean(setup2fa.json?.secret) && String(setup2fa.json?.qrDataUrl || '').startsWith('data:image/png;base64,'),
+    'POST /api/admin/2fa/setup generates TOTP secret and local QR code'
+  );
+  const liveTotp = generateTotpCode(setup2fa.json.secret);
+  const enable2fa = await request('/api/admin/2fa/enable', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: { code: liveTotp }
+  });
+  assert(
+    enable2fa.status === 200 && enable2fa.json?.success && Array.isArray(enable2fa.json?.backupCodes) && enable2fa.json.backupCodes.length === 6,
+    'POST /api/admin/2fa/enable activates optional 2FA and generates 6 recovery backup codes'
+  );
+
+  // Test fresh 2FA login challenge
+  const login2faStep1 = await request('/api/admin/login', {
+    method: 'POST',
+    body: { username: adminUsername, password: adminPassword }
+  });
+  const pendingCookie = (login2faStep1.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+  assert(login2faStep1.status === 200 && login2faStep1.json?.requires2fa === true, 'Login with 2FA enabled returns requires2fa challenge');
+
+  const blockedDuring2fa = await request('/api/admin/stats', { headers: { Cookie: pendingCookie } });
+  assert(blockedDuring2fa.status === 401, 'Pending 2FA session cannot access protected /api/admin/* endpoints');
+
+  const verify2faRes = await request('/api/admin/login/verify-2fa', {
+    method: 'POST',
+    headers: { Cookie: pendingCookie },
+    body: { code: generateTotpCode(setup2fa.json.secret) }
+  });
+  assert(verify2faRes.status === 200 && verify2faRes.json?.success && Boolean(verify2faRes.json?.csrfToken), 'POST /api/admin/login/verify-2fa completes 2FA login cleanly');
+  cookie = (verify2faRes.headers['set-cookie'] || []).map(c => c.split(';')[0]).join('; ');
+  csrfToken = verify2faRes.json?.csrfToken || '';
+
+  const disable2fa = await request('/api/admin/2fa/disable', {
+    method: 'POST',
+    headers: authHeaders(),
+    body: { currentPassword: adminPassword }
+  });
+  assert(disable2fa.status === 200 && disable2fa.json?.success, 'POST /api/admin/2fa/disable disables optional 2FA cleanly');
+
+  // Custom private portal path round-trip
+  const movePortal = await request('/api/admin/security/portal-path', {
+    method: 'PUT',
+    headers: authHeaders(),
+    body: { adminPath: 'in-qa-vault', currentPassword: adminPassword }
+  });
+  const newPortalCheck = await request('/in-qa-vault/login');
+  const oldPortalCheck = await request('/in-portal/login');
+  assert(
+    movePortal.status === 200 && movePortal.json?.adminBase === '/in-qa-vault'
+      && newPortalCheck.status === 200 && oldPortalCheck.status === 200 /* catch-all serves index, not login */ && !oldPortalCheck.text.includes('login-credentials-form'),
+    'Admin can live-change private portal URL path cleanly'
+  );
+  await request('/api/admin/security/portal-path', {
+    method: 'PUT',
+    headers: authHeaders(),
+    body: { adminPath: 'in-portal', currentPassword: adminPassword }
+  });
+
+  // Security & Audit Log API check
+  const secRes = await request('/api/admin/security', { headers: { Cookie: cookie } });
+  assert(
+    secRes.status === 200 && Array.isArray(secRes.json?.auditLogs) && secRes.json.auditLogs.length >= 3,
+    `GET /api/admin/security returns live audit trail (${secRes.json?.auditLogs?.length || 0} events)`
+  );
+
   const delInq = await request(`/api/admin/inquiries/${goodInquiry.json.id}`, {
     method: 'DELETE',
-    headers: { Cookie: cookie }
+    headers: authHeaders()
   });
   assert(delInq.status === 200, 'Cleaned up E2E test inquiry via DELETE /api/admin/inquiries/:id');
 
@@ -402,7 +527,7 @@ async function run() {
 
   const createCustomRes = await request('/api/admin/products', {
     method: 'POST',
-    headers: { Cookie: cookie },
+    headers: authHeaders(),
     body: {
       name: 'QA Custom Table Product',
       category_id: catsRes.json[0].id,
@@ -444,7 +569,7 @@ async function run() {
 
     const updateCustomRes = await request(`/api/admin/products/${createdId}`, {
       method: 'PUT',
-      headers: { Cookie: cookie },
+      headers: authHeaders(),
       body: {
         name: 'QA Custom Table Product',
         category_id: catsRes.json[0].id,
@@ -466,25 +591,25 @@ async function run() {
 
     const quickRes = await request(`/api/admin/products/${createdId}/quick`, {
       method: 'PATCH',
-      headers: { Cookie: cookie },
+      headers: authHeaders(),
       body: { is_hero: 1, is_featured: 1 }
     });
     assert(quickRes.status === 200 && quickRes.json?.is_hero === 1 && quickRes.json?.is_featured === 1, 'PATCH /api/admin/products/:id/quick toggles Hero & Featured flags');
 
     const dupRes = await request(`/api/admin/products/${createdId}/duplicate`, {
       method: 'POST',
-      headers: { Cookie: cookie }
+      headers: authHeaders()
     });
     assert(dupRes.status === 200 && dupRes.json?.id && dupRes.json.id !== createdId, 'POST /api/admin/products/:id/duplicate clones product & tables');
     if (dupRes.json?.id) {
       const cloned = (await request(`/api/products/${dupRes.json.id}`)).json;
       assert(cloned?.nutrition_facts?.tables?.length === 2, 'Duplicated product preserves all custom Nutrition Facts tables');
-      await request(`/api/admin/products/${dupRes.json.id}`, { method: 'DELETE', headers: { Cookie: cookie } });
+      await request(`/api/admin/products/${dupRes.json.id}`, { method: 'DELETE', headers: authHeaders() });
     }
 
     const delCustomRes = await request(`/api/admin/products/${createdId}`, {
       method: 'DELETE',
-      headers: { Cookie: cookie }
+      headers: authHeaders()
     });
     assert(delCustomRes.status === 200, 'Cleaned up QA Custom Table Product cleanly');
   }

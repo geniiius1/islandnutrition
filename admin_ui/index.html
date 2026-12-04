@@ -3,18 +3,20 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#070709">
+  <meta name="admin-base" content="{{ADMIN_BASE}}">
   <script>
     try {
-      var savedTheme = localStorage.getItem('in_theme');
-      if (savedTheme === 'light' || savedTheme === 'dark') {
-        document.documentElement.setAttribute('data-theme', savedTheme);
-      }
+      localStorage.removeItem('in_theme');
+      var savedTheme = localStorage.getItem('in_theme_v2');
+      document.documentElement.setAttribute('data-theme', (savedTheme === 'light' || savedTheme === 'dark') ? savedTheme : 'dark');
     } catch (e) {}
   </script>
   <title>Admin Panel - Island Nutrition</title>
   <link rel="icon" type="image/png" href="/assets/images/favicon.png">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-  <link rel="stylesheet" href="/admin/css/admin.css?v=20.0">
+  <link rel="stylesheet" href="{{ADMIN_BASE}}/css/admin.css?v=22.0">
 </head>
 <body>
 
@@ -52,10 +54,14 @@
         </div>
 
         <div class="sidebar-section">
-          <div class="sidebar-section-title">Site</div>
+          <div class="sidebar-section-title">Site &amp; Security</div>
           <button type="button" class="sidebar-link" data-page="settings" onclick="navigateTo('settings')">
             <span class="icon"><i class="fa-solid fa-gear"></i></span>
             <span>Settings</span>
+          </button>
+          <button type="button" class="sidebar-link" data-page="security" onclick="navigateTo('security')">
+            <span class="icon"><i class="fa-solid fa-shield-halved"></i></span>
+            <span>Security</span>
           </button>
           <a href="/" target="_blank" rel="noopener noreferrer" class="sidebar-link">
             <span class="icon"><i class="fa-solid fa-arrow-up-right-from-square"></i></span>
@@ -87,7 +93,7 @@
           <button type="button" class="admin-theme-btn" id="admin-theme-btn" aria-label="Switch to light mode" title="Light mode">
             <i class="fa-solid fa-sun"></i>
           </button>
-          <span class="admin-who">Signed in as <strong id="admin-username">admin</strong></span>
+          <span class="admin-who">Signed in as <strong id="admin-username">Account</strong></span>
           <a href="/" target="_blank" rel="noopener noreferrer" class="btn-admin btn-admin-secondary btn-header-site">
             <span>View site</span> <i class="fa-solid fa-arrow-up-right-from-square"></i>
           </a>
@@ -120,6 +126,6 @@
     </div>
   </div>
 
-  <script src="/admin/js/admin.js?v=20.0"></script>
+  <script src="{{ADMIN_BASE}}/js/admin.js?v=22.0"></script>
 </body>
 </html>

@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#070709">
+  <meta name="admin-base" content="{{ADMIN_BASE}}">
+  <script>
+    try {
+      localStorage.removeItem('in_theme');
+      var savedTheme = localStorage.getItem('in_theme_v2');
+      document.documentElement.setAttribute('data-theme', (savedTheme === 'light' || savedTheme === 'dark') ? savedTheme : 'dark');
+    } catch (e) {}
+  </script>
+  <title>Portal Sign In - Island Nutrition</title>
+  <link rel="icon" type="image/png" href="/assets/images/favicon.png">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <link rel="stylesheet" href="{{ADMIN_BASE}}/css/admin.css?v=22.0">
+</head>
+<body>
+
+  <div class="login-page">
+    <div class="login-bg"></div>
+
+    <div class="login-card">
+      <div class="login-logo">
+        <img id="admin-logo" src="/assets/images/island-logo-white.png" alt="Island Nutrition" style="width: 84px; height: 84px; object-fit: contain; margin: 0 auto 14px;">
+        <h1 style="font-family: var(--font-heading); font-size: 1.35rem; font-weight: 900; letter-spacing: 2px; color: var(--admin-text); margin: 0;">
+          ISLAND NUTRITION
+        </h1>
+        <p style="color: var(--admin-text-muted); font-size: 0.75rem; letter-spacing: 2px; text-transform: uppercase; margin-top: 6px;">Private Management Portal</p>
+      </div>
+
+      <div class="login-error" id="login-error"></div>
+
+      <!-- Step 1: Username & Password -->
+      <form class="login-form" id="login-credentials-form" onsubmit="handleLogin(event)">
+        <div class="form-group" style="margin-bottom: 16px;">
+          <label for="login-username" style="display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; color: var(--admin-text-secondary);">Username</label>
+          <input type="text" id="login-username" required placeholder="Enter your username" autocomplete="username">
+        </div>
+
+        <div class="form-group" style="margin-bottom: 24px;">
+          <label for="login-password" style="display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; color: var(--admin-text-secondary);">Password</label>
+          <div class="password-input-wrap">
+            <input type="password" id="login-password" required placeholder="••••••••" autocomplete="current-password">
+            <button type="button" class="password-toggle-btn" onclick="togglePasswordField('login-password', this)" aria-label="Show password" title="Show password">
+              <i class="fa-regular fa-eye"></i>
+            </button>
+          </div>
+        </div>
+
+        <button type="submit" class="btn-login" id="login-submit-btn">Sign In to Dashboard</button>
+      </form>
+
+      <!-- Step 2: Optional 2FA Verification (only displayed when 2FA is enabled) -->
+      <form class="login-form" id="login-2fa-form" onsubmit="handleVerify2fa(event)" style="display: none;">
+        <div class="login-2fa-banner">
+          <div class="login-2fa-icon"><i class="fa-solid fa-shield-halved"></i></div>
+          <div>
+            <strong style="display:block;font-size:0.95rem;color:var(--admin-text);">Two-Factor Verification</strong>
+            <span style="font-size:0.8rem;color:var(--admin-text-muted);">Enter the 6-digit code from your authenticator app or a recovery backup code.</span>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 20px;">
+          <label for="login-2fa-code" style="display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; color: var(--admin-text-secondary);">Verification Code</label>
+          <input type="text" id="login-2fa-code" class="totp-code-input" required placeholder="000 000" autocomplete="one-time-code" maxlength="16">
+        </div>
+
+        <button type="submit" class="btn-login" id="login-2fa-submit-btn">Verify &amp; Sign In</button>
+        <button type="button" class="btn-admin btn-admin-secondary" onclick="resetLoginToCredentials()" style="width:100%;margin-top:10px;justify-content:center;">
+          <i class="fa-solid fa-arrow-left"></i> Back to Sign In
+        </button>
+      </form>
+
+      <div style="display:flex; justify-content:center; margin-top:16px;">
+        <button type="button" class="admin-theme-btn" id="admin-theme-btn" aria-label="Switch to light mode" title="Light mode">
+          <i class="fa-solid fa-sun"></i>
+        </button>
+      </div>
+
+      <div style="text-align: center; margin-top: 24px;">
+        <a href="/" style="font-size: 0.85rem; color: var(--admin-text-muted); transition: color 0.2s;" onmouseover="this.style.color='var(--admin-text)'" onmouseout="this.style.color='var(--admin-text-muted)'">
+          <i class="fa-solid fa-arrow-left" style="margin-right:6px;"></i> Return to Public Showroom
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <script src="{{ADMIN_BASE}}/js/admin.js?v=22.0"></script>
+</body>
+</html>

@@ -6,6 +6,18 @@ const bcrypt = require('bcryptjs');
 const session = require('express-session');
 const { createDatabase } = require('./db');
 const { seedInitialData } = require('./seed');
+const {
+  DEFAULT_ADMIN_PATH,
+  generateTotpSecret,
+  formatSecretForDisplay,
+  verifyTotpCode,
+  buildOtpAuthUri,
+  generateTotpQrDataUrl,
+  generateRecoveryCodes,
+  detectImageTypeFromBuffer,
+  normalizeAdminPath,
+  safeTimingEqual
+} = require('./security');
 const fs = require('fs');
 const compression = require('compression');
 
@@ -15,6 +27,15 @@ const compression = require('compression');
 const app = express();
 const PORT = process.env.PORT || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+const ADMIN_UI_DIR = path.join(__dirname, 'admin_ui');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
+const UPLOADS_DIR = process.env.UPLOADS_DIR ? path.resolve(process.env.UPLOADS_DIR) : path.join(__dirname, 'uploads');
+const SITE_URL = String(process.env.SITE_URL || '').trim().replace(/\/+$/, '');
+const ENV_ADMIN_PATH = normalizeAdminPath(process.env.ADMIN_PATH || '');
+const DUMMY_BCRYPT_HASH = bcrypt.hashSync('island-nutrition-timing-shield-v1', 10);
+
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 if (IS_PROD) {
   app.set('trust proxy', 1);
@@ -29,6 +50,12 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('X-DNS-Prefetch-Control', 'on');
+  if (IS_PROD) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 
@@ -38,9 +65,7 @@ let db;
 // Persistent session secret so server restarts do not invalidate active admin sessions
 function getSessionSecret() {
   if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
-  const dataDir = path.join(__dirname, 'data');
-  if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-  const secretFile = path.join(dataDir, '.session_secret');
+  const secretFile = path.join(DATA_DIR, '.session_secret');
   try {
     if (fs.existsSync(secretFile)) {
       const existing = fs.readFileSync(secretFile, 'utf8').trim();
@@ -54,6 +79,67 @@ function getSessionSecret() {
   }
 }
 
+// Persistent SQLite-backed express-session Store (eliminates production MemoryStore leak warnings)
+class SqliteSessionStore extends session.Store {
+  constructor() {
+    super();
+    const pruneTimer = setInterval(() => this.pruneExpired(), 15 * 60 * 1000);
+    if (pruneTimer.unref) pruneTimer.unref();
+  }
+  pruneExpired() {
+    if (!db) return;
+    try {
+      db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(Date.now());
+    } catch (_) {}
+  }
+  get(sid, cb) {
+    if (!db) return cb(null, null);
+    try {
+      const row = db.prepare('SELECT sess, expires_at FROM admin_sessions WHERE sid = ?').get(sid);
+      if (!row) return cb(null, null);
+      if (Number(row.expires_at) <= Date.now()) {
+        db.prepare('DELETE FROM admin_sessions WHERE sid = ?').run(sid);
+        return cb(null, null);
+      }
+      return cb(null, JSON.parse(row.sess));
+    } catch (err) {
+      return cb(err);
+    }
+  }
+  set(sid, sess, cb) {
+    if (!db) return cb && cb(null);
+    try {
+      const maxAge = (sess && sess.cookie && Number(sess.cookie.maxAge)) || (2 * 60 * 60 * 1000);
+      const expiresAt = Date.now() + maxAge;
+      db.prepare('INSERT OR REPLACE INTO admin_sessions (sid, sess, expires_at) VALUES (?, ?, ?)')
+        .run(sid, JSON.stringify(sess), expiresAt);
+      if (cb) cb(null);
+    } catch (err) {
+      if (cb) cb(err);
+    }
+  }
+  destroy(sid, cb) {
+    if (!db) return cb && cb(null);
+    try {
+      db.prepare('DELETE FROM admin_sessions WHERE sid = ?').run(sid);
+      if (cb) cb(null);
+    } catch (err) {
+      if (cb) cb(err);
+    }
+  }
+  touch(sid, sess, cb) {
+    if (!db) return cb && cb(null);
+    try {
+      const maxAge = (sess && sess.cookie && Number(sess.cookie.maxAge)) || (2 * 60 * 60 * 1000);
+      const expiresAt = Date.now() + maxAge;
+      db.prepare('UPDATE admin_sessions SET expires_at = ? WHERE sid = ?').run(expiresAt, sid);
+      if (cb) cb(null);
+    } catch (err) {
+      if (cb) cb(err);
+    }
+  }
+}
+
 // ============================================================
 // MIDDLEWARE
 // ============================================================
@@ -61,14 +147,16 @@ app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(session({
   name: 'in.sid',
+  store: new SqliteSessionStore(),
   secret: getSessionSecret(),
   resave: false,
   saveUninitialized: false,
+  rolling: true,
   cookie: {
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: 'strict',
     secure: IS_PROD,
-    maxAge: 24 * 60 * 60 * 1000
+    maxAge: 2 * 60 * 60 * 1000
   }
 }));
 
@@ -108,8 +196,8 @@ function createRateLimiter({ windowMs, max, message }) {
 
 const loginLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,
-  max: 15,
-  message: 'Too many login attempts. Please wait 15 minutes before trying again.'
+  max: 10,
+  message: 'Too many login attempts from this network. Please wait 15 minutes before trying again.'
 });
 
 const inquiryLimiter = createRateLimiter({
@@ -117,6 +205,78 @@ const inquiryLimiter = createRateLimiter({
   max: 12,
   message: 'Too many inquiries submitted recently. Please wait a few minutes and try again.'
 });
+
+// Per-account progressive lockout (5 failed tries -> 15 min cooldown)
+const accountLockouts = new Map();
+function checkAccountLockout(usernameKey) {
+  const key = String(usernameKey || '').toLowerCase();
+  const entry = accountLockouts.get(key);
+  if (!entry) return 0;
+  if (Date.now() >= entry.lockedUntil) {
+    if (entry.lockedUntil > 0) accountLockouts.delete(key);
+    return 0;
+  }
+  return Math.max(1, Math.ceil((entry.lockedUntil - Date.now()) / 60000));
+}
+function recordFailedLogin(usernameKey) {
+  const key = String(usernameKey || '').toLowerCase();
+  const now = Date.now();
+  let entry = accountLockouts.get(key);
+  if (!entry || now - entry.lastAt > 15 * 60 * 1000) {
+    entry = { count: 0, lockedUntil: 0, lastAt: now };
+  }
+  entry.count++;
+  entry.lastAt = now;
+  if (entry.count >= 5) {
+    entry.lockedUntil = now + 15 * 60 * 1000;
+  }
+  accountLockouts.set(key, entry);
+  return entry;
+}
+function clearFailedLogin(usernameKey) {
+  accountLockouts.delete(String(usernameKey || '').toLowerCase());
+}
+
+function getAdminBasePath() {
+  if (ENV_ADMIN_PATH) return ENV_ADMIN_PATH;
+  try {
+    const row = db && db.prepare('SELECT value FROM site_settings WHERE key = ?').get('admin_path');
+    const custom = row && normalizeAdminPath(row.value);
+    if (custom) return custom;
+  } catch (e) {}
+  return DEFAULT_ADMIN_PATH;
+}
+
+function logAdminEvent(eventType, req, { username = '', detail = '', status = 'ok' } = {}) {
+  if (!db) return;
+  try {
+    const rawIp = req?.ip || req?.socket?.remoteAddress || 'unknown';
+    const ip = String(rawIp).replace(/^::ffff:/, '').slice(0, 64);
+    const actor = String(username || req?.session?.adminUsername || 'anonymous').slice(0, 80);
+    db.prepare(`
+      INSERT INTO admin_audit_logs (event_type, username, ip, detail, status)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(String(eventType).slice(0, 60), actor, ip, String(detail || '').slice(0, 300), String(status).slice(0, 20));
+    // Keep audit table compact (latest 500 entries)
+    db.prepare(`
+      DELETE FROM admin_audit_logs
+      WHERE id NOT IN (SELECT id FROM admin_audit_logs ORDER BY id DESC LIMIT 500)
+    `).run();
+  } catch (e) {}
+}
+
+function ensureSessionCsrf(req) {
+  if (!req.session) return '';
+  if (!req.session.csrfToken) {
+    req.session.csrfToken = crypto.randomBytes(32).toString('hex');
+  }
+  return req.session.csrfToken;
+}
+
+function renderAdminHtmlFile(filename, adminBase) {
+  const filePath = path.join(ADMIN_UI_DIR, filename);
+  return fs.readFileSync(filePath, 'utf8').replace(/\{\{ADMIN_BASE\}\}/g, adminBase);
+}
 
 // In-Memory Fast API Cache (reduces repeated SQLite queries to 0ms)
 const apiCache = new Map();
@@ -143,14 +303,50 @@ app.use('/api/admin', (req, res, next) => {
   next();
 });
 
-// Protect Admin Dashboard HTML before static middleware
+// Stealth 404 on common/legacy admin probes so bots never discover the real portal URL
+const STEALTH_ADMIN_PROBE_RE = /^\/(?:admin|wp-admin|wp-login\.php|administrator)(?:\/|$)/i;
 app.use((req, res, next) => {
-  if (req.method === 'GET' && (req.path === '/admin' || req.path === '/admin/' || req.path === '/admin/index.html')) {
-    if (!req.session || !req.session.adminId) {
-      return res.redirect('/admin/login.html');
-    }
+  if (STEALTH_ADMIN_PROBE_RE.test(req.path)) {
+    return res.status(404).type('text/plain').send('Not Found');
   }
   next();
+});
+
+// Serve Admin Panel UI ONLY under the private dynamic Admin Path (never inside public/)
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  const adminBase = getAdminBasePath();
+  if (req.path !== adminBase && !req.path.startsWith(adminBase + '/')) {
+    return next();
+  }
+
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  const subPath = req.path.slice(adminBase.length) || '/';
+
+  // Static admin CSS & JS assets scoped strictly to the active private portal URL
+  if (subPath.startsWith('/css/') || subPath.startsWith('/js/')) {
+    const resolved = path.resolve(ADMIN_UI_DIR, '.' + subPath);
+    if (!resolved.startsWith(path.resolve(ADMIN_UI_DIR) + path.sep) || !fs.existsSync(resolved)) {
+      return res.status(404).type('text/plain').send('Not Found');
+    }
+    res.setHeader('Cache-Control', 'public, max-age=86400, must-revalidate');
+    return res.sendFile(resolved);
+  }
+
+  res.setHeader('Cache-Control', 'no-store');
+
+  if (subPath === '/login' || subPath === '/login.html') {
+    return res.type('html').send(renderAdminHtmlFile('login.html', adminBase));
+  }
+
+  if (subPath === '/' || subPath === '/index.html') {
+    if (!req.session || !req.session.adminId) {
+      return res.redirect(`${adminBase}/login`);
+    }
+    return res.type('html').send(renderAdminHtmlFile('index.html', adminBase));
+  }
+
+  return res.status(404).type('text/plain').send('Not Found');
 });
 
 // HTTP Cache headers: Fast, light, aggressive static caching with conditional revalidation
@@ -181,6 +377,7 @@ function escapeHtmlAttr(str) {
 }
 
 function getBaseUrl(req) {
+  if (SITE_URL) return SITE_URL;
   const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
   const host = req.get('host') || `localhost:${PORT}`;
   return `${proto}://${host}`;
@@ -226,7 +423,7 @@ function renderProductPageHtml(req, res) {
     `).get(rawParam, rawParam);
 
     if (!product) {
-      return res.sendFile(filePath);
+      return res.status(404).sendFile(filePath);
     }
 
     const baseUrl = getBaseUrl(req);
@@ -311,7 +508,7 @@ function renderCategoryPageHtml(req, res) {
     `).get(rawParam, rawParam);
 
     if (!category) {
-      return res.sendFile(filePath);
+      return res.status(404).sendFile(filePath);
     }
 
     const baseUrl = getBaseUrl(req);
@@ -355,7 +552,7 @@ app.get(['/category', '/category.html'], renderCategoryPageHtml);
 app.get('/robots.txt', (req, res) => {
   const baseUrl = getBaseUrl(req);
   res.type('text/plain').send(
-    `User-agent: *\nAllow: /\nDisallow: /admin/\nDisallow: /api/\n\nSitemap: ${baseUrl}/sitemap.xml\n`
+    `User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: ${baseUrl}/sitemap.xml\n`
   );
 });
 
@@ -374,7 +571,10 @@ app.get('/sitemap.xml', (req, res) => {
   const urls = [
     ...staticPages.map(u => `  <url>\n    <loc>${escapeHtmlAttr(u.loc)}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`),
     ...categories.map(c => `  <url>\n    <loc>${escapeHtmlAttr(`${baseUrl}/category.html?id=${c.id}`)}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`),
-    ...products.map(p => `  <url>\n    <loc>${escapeHtmlAttr(`${baseUrl}/product.html?id=${p.id}`)}</loc>\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`)
+    ...products.map(p => {
+      const lastmod = p.created_at ? String(p.created_at).slice(0, 10) : '';
+      return `  <url>\n    <loc>${escapeHtmlAttr(`${baseUrl}/product.html?id=${p.id}`)}</loc>${lastmod ? `\n    <lastmod>${escapeHtmlAttr(lastmod)}</lastmod>` : ''}\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
+    })
   ];
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
@@ -382,12 +582,22 @@ app.get('/sitemap.xml', (req, res) => {
   res.send(xml);
 });
 
+// Health check endpoint for VPS / uptime monitors / reverse proxies
+app.get('/health', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    status: 'ok',
+    uptime: Math.round(process.uptime()),
+    db: db ? 'ready' : 'initializing'
+  });
+});
+
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: '1d',
   etag: true,
   lastModified: true
 }));
-app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
+app.use('/uploads', express.static(UPLOADS_DIR, {
   maxAge: '7d',
   etag: true,
   lastModified: true
@@ -396,8 +606,7 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads'), {
 // ============================================================
 // FILE UPLOAD — original photos are stored unchanged
 // ============================================================
-const uploadsDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+const uploadsDir = UPLOADS_DIR;
 
 const storage = multer.memoryStorage();
 const upload = multer({
@@ -415,15 +624,19 @@ const upload = multer({
 
 const ORIGINAL_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp']);
 
-// Store the uploaded photo exactly as received. No resize, crop, or re-encode.
+// Store the uploaded photo exactly as received after verifying genuine image magic bytes. No resize, crop, or re-encode.
 async function processAndSaveImage(file) {
   const buffer = file && file.buffer ? file.buffer : file;
   if (!buffer || !buffer.length) {
     throw new Error('Invalid or empty image file');
   }
+  const detectedExt = detectImageTypeFromBuffer(buffer);
+  if (!detectedExt) {
+    throw new Error('Invalid or corrupt image file (failed binary header verification)');
+  }
   const originalName = file && file.originalname ? file.originalname : '';
   const ext = path.extname(originalName).toLowerCase();
-  const safeExt = ORIGINAL_IMAGE_EXTS.has(ext) ? ext : '.png';
+  const safeExt = ORIGINAL_IMAGE_EXTS.has(ext) ? ext : detectedExt;
   const filename = `${Date.now()}-${Math.round(Math.random() * 1e9)}${safeExt}`;
   fs.writeFileSync(path.join(uploadsDir, filename), buffer);
   return '/uploads/' + filename;
@@ -432,7 +645,8 @@ async function processAndSaveImage(file) {
 // Reference-counted upload cleanup: only delete if no product or category still references it
 function safeDeleteUpload(imagePath) {
   if (!imagePath || typeof imagePath !== 'string' || !imagePath.startsWith('/uploads/')) return;
-  const resolved = path.resolve(__dirname, '.' + imagePath);
+  const relName = imagePath.slice('/uploads/'.length);
+  const resolved = path.resolve(uploadsDir, relName);
   if (!resolved.startsWith(path.resolve(uploadsDir) + path.sep)) return;
 
   const prodRef = db.prepare('SELECT COUNT(*) as cnt FROM product_images WHERE image_path = ?').get(imagePath)?.cnt || 0;
@@ -566,11 +780,35 @@ function flattenNutritionToSpecs(nutritionData) {
 }
 
 // ============================================================
-// AUTH MIDDLEWARE
+// AUTH & CSRF MIDDLEWARE
 // ============================================================
 function requireAuth(req, res, next) {
-  if (req.session && req.session.adminId) return next();
-  res.status(401).json({ error: 'Unauthorized' });
+  if (!req.session || !req.session.adminId) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  ensureSessionCsrf(req);
+
+  // Enforce same-origin + per-session CSRF token on all mutating admin API requests
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    const origin = req.headers.origin;
+    const host = req.get('host');
+    if (origin && host) {
+      try {
+        if (new URL(origin).host !== host) {
+          logAdminEvent('csrf_origin_blocked', req, { detail: `Blocked origin ${origin}`, status: 'warn' });
+          return res.status(403).json({ error: 'Cross-origin request blocked' });
+        }
+      } catch (_) {
+        return res.status(403).json({ error: 'Invalid request origin' });
+      }
+    }
+    const headerToken = req.get('x-csrf-token') || (req.body && req.body._csrf) || '';
+    if (!safeTimingEqual(String(headerToken), String(req.session.csrfToken || ''))) {
+      logAdminEvent('csrf_token_invalid', req, { detail: `${req.method} ${req.path}`, status: 'warn' });
+      return res.status(403).json({ error: 'Security token expired. Please refresh and try again.' });
+    }
+  }
+  next();
 }
 
 // ============================================================
@@ -585,36 +823,282 @@ function slugify(text) {
     .replace(/-+$/, '');
 }
 
+function finalizeAdminSessionLogin(req, res, user, eventType) {
+  const adminBase = getAdminBasePath();
+  req.session.regenerate((err) => {
+    if (err) {
+      return res.status(500).json({ error: 'Failed to create secure session' });
+    }
+    req.session.adminId = user.id;
+    req.session.adminUsername = user.username;
+    req.session.csrfToken = crypto.randomBytes(32).toString('hex');
+    logAdminEvent(eventType, req, { username: user.username, detail: 'Signed into admin portal', status: 'ok' });
+    res.json({
+      success: true,
+      username: user.username,
+      csrfToken: req.session.csrfToken,
+      adminBase
+    });
+  });
+}
+
 // ============================================================
-// AUTH ROUTES
+// AUTH & SECURITY ROUTES
 // ============================================================
 app.post('/api/admin/login', loginLimiter, (req, res) => {
   const { username, password } = req.body || {};
-  if (!username || !password) {
+  const cleanUser = String(username || '').trim();
+  const cleanPass = String(password || '');
+  if (!cleanUser || !cleanPass) {
     return res.status(400).json({ error: 'Username and password are required' });
   }
-  const user = db.prepare('SELECT * FROM admin_users WHERE username = ?').get(String(username).trim());
-  if (!user || !bcrypt.compareSync(String(password), user.password)) {
-    return res.status(401).json({ error: 'Invalid credentials' });
+
+  const lockedMins = checkAccountLockout(cleanUser);
+  if (lockedMins > 0) {
+    logAdminEvent('login_locked', req, { username: cleanUser, detail: `Account locked (${lockedMins}m left)`, status: 'warn' });
+    return res.status(429).json({ error: `Too many failed attempts. Please wait ${lockedMins} minute${lockedMins === 1 ? '' : 's'} and try again.` });
   }
+
+  const user = db.prepare('SELECT * FROM admin_users WHERE username = ?').get(cleanUser);
+  // Constant-time bcrypt check even when username does not exist (prevents username enumeration)
+  const hashToCheck = user ? user.password : DUMMY_BCRYPT_HASH;
+  const passValid = bcrypt.compareSync(cleanPass, hashToCheck);
+
+  if (!user || !passValid) {
+    const attempt = recordFailedLogin(cleanUser);
+    logAdminEvent('login_failed', req, {
+      username: cleanUser,
+      detail: `Failed attempt #${attempt.count}`,
+      status: attempt.count >= 5 ? 'danger' : 'warn'
+    });
+    return res.status(401).json({ error: 'Invalid username or password' });
+  }
+
+  // Optional 2FA: if enabled for this account, require 6-digit TOTP or recovery code
+  if (user.totp_enabled && user.totp_secret) {
+    req.session.pending2fa = {
+      userId: user.id,
+      username: user.username,
+      expiresAt: Date.now() + 5 * 60 * 1000
+    };
+    return res.json({ requires2fa: true, username: user.username });
+  }
+
+  clearFailedLogin(cleanUser);
   loginLimiter.resetKey(req);
-  req.session.adminId = user.id;
-  req.session.adminUsername = user.username;
-  res.json({ success: true, username: user.username });
+  return finalizeAdminSessionLogin(req, res, user, 'login_success');
+});
+
+app.post('/api/admin/login/verify-2fa', loginLimiter, (req, res) => {
+  const pending = req.session && req.session.pending2fa;
+  if (!pending || !pending.userId || Date.now() > pending.expiresAt) {
+    if (req.session) delete req.session.pending2fa;
+    return res.status(401).json({ error: '2FA verification expired. Please sign in again.' });
+  }
+
+  const code = String((req.body && req.body.code) || '').trim();
+  if (!code) {
+    return res.status(400).json({ error: 'Enter your 6-digit authenticator code or backup code' });
+  }
+
+  const user = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(pending.userId);
+  if (!user || !user.totp_enabled || !user.totp_secret) {
+    delete req.session.pending2fa;
+    return res.status(401).json({ error: '2FA challenge is no longer valid' });
+  }
+
+  let verified = verifyTotpCode(user.totp_secret, code, 1);
+  let usedBackup = false;
+
+  if (!verified && user.totp_backup_codes) {
+    try {
+      const normalizedCode = code.toUpperCase().replace(/\s+/g, '');
+      const hashes = JSON.parse(user.totp_backup_codes);
+      if (Array.isArray(hashes)) {
+        const matchIdx = hashes.findIndex(h => bcrypt.compareSync(normalizedCode, h));
+        if (matchIdx !== -1) {
+          hashes.splice(matchIdx, 1);
+          db.prepare('UPDATE admin_users SET totp_backup_codes = ? WHERE id = ?')
+            .run(JSON.stringify(hashes), user.id);
+          verified = true;
+          usedBackup = true;
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!verified) {
+    recordFailedLogin(user.username);
+    logAdminEvent('login_2fa_failed', req, { username: user.username, detail: 'Invalid 2FA code', status: 'warn' });
+    return res.status(401).json({ error: 'Invalid 2FA code. Check your authenticator app and try again.' });
+  }
+
+  clearFailedLogin(user.username);
+  loginLimiter.resetKey(req);
+  delete req.session.pending2fa;
+  return finalizeAdminSessionLogin(req, res, user, usedBackup ? 'login_2fa_backup' : 'login_2fa_success');
 });
 
 app.post('/api/admin/logout', (req, res) => {
+  if (req.session && req.session.adminId) {
+    const headerToken = req.get('x-csrf-token') || (req.body && req.body._csrf) || '';
+    if (req.session.csrfToken && !safeTimingEqual(String(headerToken), String(req.session.csrfToken))) {
+      return res.status(403).json({ error: 'Invalid security token' });
+    }
+    logAdminEvent('logout', req, { detail: 'Signed out', status: 'ok' });
+  }
   req.session.destroy(() => {
     res.clearCookie('in.sid');
-    res.json({ success: true });
+    res.json({ success: true, adminBase: getAdminBasePath() });
   });
 });
 
 app.get('/api/admin/check', (req, res) => {
+  const authed = Boolean(req.session && req.session.adminId);
+  if (!authed) {
+    return res.json({ authenticated: false, username: null });
+  }
+  const user = db.prepare('SELECT username, totp_enabled FROM admin_users WHERE id = ?').get(req.session.adminId);
+  if (!user) {
+    return res.json({ authenticated: false, username: null });
+  }
+  const csrfToken = ensureSessionCsrf(req);
   res.json({
-    authenticated: !!(req.session && req.session.adminId),
-    username: req.session?.adminUsername || null
+    authenticated: true,
+    username: user.username,
+    totpEnabled: Boolean(user.totp_enabled),
+    csrfToken,
+    adminBase: getAdminBasePath(),
+    adminPathLocked: Boolean(ENV_ADMIN_PATH)
   });
+});
+
+app.get('/api/admin/security', requireAuth, (req, res) => {
+  const user = db.prepare('SELECT id, username, totp_enabled, totp_backup_codes FROM admin_users WHERE id = ?').get(req.session.adminId);
+  if (!user) return res.status(404).json({ error: 'Admin account not found' });
+  let backupCodesRemaining = 0;
+  if (user.totp_backup_codes) {
+    try {
+      const arr = JSON.parse(user.totp_backup_codes);
+      if (Array.isArray(arr)) backupCodesRemaining = arr.length;
+    } catch (_) {}
+  }
+  const auditLogs = db.prepare(`
+    SELECT id, event_type, username, ip, detail, status, created_at
+    FROM admin_audit_logs
+    ORDER BY id DESC LIMIT 25
+  `).all();
+
+  res.json({
+    username: user.username,
+    totpEnabled: Boolean(user.totp_enabled),
+    backupCodesRemaining,
+    adminBase: getAdminBasePath(),
+    adminPathLocked: Boolean(ENV_ADMIN_PATH),
+    isDefaultUsername: user.username.toLowerCase() === 'admin',
+    auditLogs
+  });
+});
+
+app.put('/api/admin/account', requireAuth, (req, res) => {
+  const { newUsername, currentPassword } = req.body || {};
+  const cleanNew = String(newUsername || '').trim();
+  if (!cleanNew || !currentPassword) {
+    return res.status(400).json({ error: 'New username and current password are required' });
+  }
+  if (!/^[A-Za-z0-9._-]{3,40}$/.test(cleanNew)) {
+    return res.status(400).json({ error: 'Username must be 3–40 characters (letters, numbers, dot, hyphen, underscore)' });
+  }
+  const user = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(req.session.adminId);
+  if (!user || !bcrypt.compareSync(String(currentPassword), user.password)) {
+    return res.status(400).json({ error: 'Current password is incorrect' });
+  }
+  const conflict = db.prepare('SELECT id FROM admin_users WHERE LOWER(username) = LOWER(?) AND id != ?').get(cleanNew, user.id);
+  if (conflict) {
+    return res.status(400).json({ error: 'That username is already taken' });
+  }
+  const prevUsername = user.username;
+  db.prepare('UPDATE admin_users SET username = ? WHERE id = ?').run(cleanNew, user.id);
+  req.session.adminUsername = cleanNew;
+  logAdminEvent('username_changed', req, { username: cleanNew, detail: `Changed from "${prevUsername}" to "${cleanNew}"`, status: 'ok' });
+  res.json({ success: true, username: cleanNew });
+});
+
+app.put('/api/admin/security/portal-path', requireAuth, (req, res) => {
+  if (ENV_ADMIN_PATH) {
+    return res.status(400).json({ error: 'Portal URL is locked by server environment variable (ADMIN_PATH).' });
+  }
+  const { adminPath, currentPassword } = req.body || {};
+  if (!adminPath || !currentPassword) {
+    return res.status(400).json({ error: 'New portal path and current password are required' });
+  }
+  const normalized = normalizeAdminPath(adminPath);
+  if (!normalized) {
+    return res.status(400).json({ error: 'Path must be 4–48 characters (letters, numbers, hyphens) and cannot use reserved words like "admin" or "login".' });
+  }
+  const user = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(req.session.adminId);
+  if (!user || !bcrypt.compareSync(String(currentPassword), user.password)) {
+    return res.status(400).json({ error: 'Current password is incorrect' });
+  }
+  const prevPath = getAdminBasePath();
+  db.prepare('INSERT OR REPLACE INTO site_settings (key, value) VALUES (?, ?)').run('admin_path', normalized);
+  logAdminEvent('portal_path_changed', req, { detail: `${prevPath} -> ${normalized}`, status: 'ok' });
+  res.json({ success: true, adminBase: normalized });
+});
+
+app.post('/api/admin/2fa/setup', requireAuth, async (req, res) => {
+  try {
+    const user = db.prepare('SELECT username FROM admin_users WHERE id = ?').get(req.session.adminId);
+    if (!user) return res.status(404).json({ error: 'Admin account not found' });
+    const secret = generateTotpSecret();
+    req.session.pendingTotpSecret = secret;
+    const otpauthUri = buildOtpAuthUri({
+      issuer: 'Island Nutrition',
+      accountName: user.username,
+      secret
+    });
+    const qrDataUrl = await generateTotpQrDataUrl(otpauthUri);
+    res.json({
+      secret,
+      formattedSecret: formatSecretForDisplay(secret),
+      qrDataUrl
+    });
+  } catch (e) {
+    res.status(500).json({ error: 'Could not initialize 2FA setup' });
+  }
+});
+
+app.post('/api/admin/2fa/enable', requireAuth, (req, res) => {
+  const { code } = req.body || {};
+  const secret = req.session && req.session.pendingTotpSecret;
+  if (!secret) {
+    return res.status(400).json({ error: 'Please click "Set Up 2FA" first to generate a QR code' });
+  }
+  if (!verifyTotpCode(secret, code, 1)) {
+    return res.status(400).json({ error: 'Invalid 6-digit code. Make sure your authenticator app time is synced and try again.' });
+  }
+  const backupCodes = generateRecoveryCodes(6);
+  const hashedCodes = backupCodes.map(c => bcrypt.hashSync(c.toUpperCase(), 10));
+  db.prepare('UPDATE admin_users SET totp_enabled = 1, totp_secret = ?, totp_backup_codes = ? WHERE id = ?')
+    .run(secret, JSON.stringify(hashedCodes), req.session.adminId);
+  delete req.session.pendingTotpSecret;
+  logAdminEvent('2fa_enabled', req, { detail: 'Enabled optional TOTP 2FA with 6 backup codes', status: 'ok' });
+  res.json({ success: true, backupCodes });
+});
+
+app.post('/api/admin/2fa/disable', requireAuth, (req, res) => {
+  const { currentPassword } = req.body || {};
+  if (!currentPassword) {
+    return res.status(400).json({ error: 'Current password is required to disable 2FA' });
+  }
+  const user = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(req.session.adminId);
+  if (!user || !bcrypt.compareSync(String(currentPassword), user.password)) {
+    return res.status(400).json({ error: 'Current password is incorrect' });
+  }
+  db.prepare('UPDATE admin_users SET totp_enabled = 0, totp_secret = NULL, totp_backup_codes = NULL WHERE id = ?')
+    .run(user.id);
+  logAdminEvent('2fa_disabled', req, { detail: 'Disabled optional TOTP 2FA', status: 'warn' });
+  res.json({ success: true });
 });
 
 app.put('/api/admin/change-password', requireAuth, (req, res) => {
@@ -631,6 +1115,7 @@ app.put('/api/admin/change-password', requireAuth, (req, res) => {
   }
   const hash = bcrypt.hashSync(String(newPassword), 10);
   db.prepare('UPDATE admin_users SET password = ? WHERE id = ?').run(hash, req.session.adminId);
+  logAdminEvent('password_changed', req, { detail: 'Admin password updated', status: 'ok' });
   res.json({ success: true });
 });
 
@@ -1419,7 +1904,7 @@ app.post('/api/admin/products/:id/duplicate', requireAuth, (req, res) => {
     const clonedImages = sourceImages.map(img => {
       let clonedPath = img.image_path;
       if (img.image_path && img.image_path.startsWith('/uploads/')) {
-        const srcFull = path.resolve(__dirname, '.' + img.image_path);
+        const srcFull = path.resolve(uploadsDir, img.image_path.slice('/uploads/'.length));
         if (srcFull.startsWith(path.resolve(uploadsDir) + path.sep) && fs.existsSync(srcFull)) {
           const ext = path.extname(srcFull) || '.png';
           const freshName = `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
@@ -1519,7 +2004,11 @@ app.get('/api/admin/stats', requireAuth, (req, res) => {
 // ============================================================
 app.post('/api/inquiries', inquiryLimiter, (req, res) => {
   try {
-    const { name, phone, email, company, message } = req.body || {};
+    const { name, phone, email, company, message, website } = req.body || {};
+    // Silent honeypot trap: bots that fill hidden "website" field get 200 OK without polluting DB
+    if (website && String(website).trim().length > 0) {
+      return res.json({ success: true });
+    }
     if (!name || !email || !message) {
       return res.status(400).json({ error: 'Name, email, and message are required' });
     }
@@ -1572,6 +2061,11 @@ app.delete('/api/admin/inquiries/:id', requireAuth, (req, res) => {
 // ============================================================
 // SITE SETTINGS
 // ============================================================
+const PUBLIC_SETTING_KEYS = new Set([
+  'site_name', 'site_tagline', 'site_description',
+  'contact_email', 'contact_phone', 'instagram', 'facebook', 'twitter'
+]);
+
 app.get('/api/settings', (req, res) => {
   const cacheKey = 'site_settings';
   const cached = getApiCache(cacheKey);
@@ -1579,7 +2073,9 @@ app.get('/api/settings', (req, res) => {
 
   const settings = {};
   db.prepare('SELECT * FROM site_settings').all().forEach(row => {
-    settings[row.key] = row.value;
+    if (PUBLIC_SETTING_KEYS.has(row.key)) {
+      settings[row.key] = row.value;
+    }
   });
   setApiCache(cacheKey, settings);
   res.json(settings);
@@ -1623,11 +2119,6 @@ staticPages.forEach(page => {
   app.get(`/${page}`, (req, res) => {
     res.sendFile(path.join(__dirname, 'public', `${page}.html`));
   });
-});
-
-// Admin routes
-app.get('/admin/login', (req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'admin', 'login.html'));
 });
 
 // Return JSON 404 for any unmatched /api/* route instead of hanging
@@ -1734,7 +2225,26 @@ async function startServer() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       username TEXT UNIQUE NOT NULL,
       password TEXT NOT NULL,
+      totp_enabled INTEGER DEFAULT 0,
+      totp_secret TEXT,
+      totp_backup_codes TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_type TEXT NOT NULL,
+      username TEXT,
+      ip TEXT,
+      detail TEXT,
+      status TEXT DEFAULT 'ok',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_sessions (
+      sid TEXT PRIMARY KEY,
+      sess TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS site_settings (
@@ -1764,6 +2274,9 @@ async function startServer() {
   } catch (e) {}
   try { db.exec('ALTER TABLE product_images ADD COLUMN display_scale REAL DEFAULT 1'); } catch (e) {}
   try { db.exec('ALTER TABLE products ADD COLUMN nutrition_facts TEXT;'); } catch (e) {}
+  try { db.exec('ALTER TABLE admin_users ADD COLUMN totp_enabled INTEGER DEFAULT 0;'); } catch (e) {}
+  try { db.exec('ALTER TABLE admin_users ADD COLUMN totp_secret TEXT;'); } catch (e) {}
+  try { db.exec('ALTER TABLE admin_users ADD COLUMN totp_backup_codes TEXT;'); } catch (e) {}
 
   // High performance SQLite indexes
   db.exec(`
@@ -1777,6 +2290,7 @@ async function startServer() {
     CREATE INDEX IF NOT EXISTS idx_product_categories_cat ON product_categories(category_id);
     CREATE INDEX IF NOT EXISTS idx_inquiries_status ON inquiries(status);
     CREATE INDEX IF NOT EXISTS idx_inquiries_created ON inquiries(created_at);
+    CREATE INDEX IF NOT EXISTS idx_audit_created ON admin_audit_logs(created_at);
   `);
 
   try {
@@ -1785,13 +2299,14 @@ async function startServer() {
 
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_products_hero ON products(is_hero)'); } catch (e) {}
 
-  // Create default admin user only on initial setup
-  const adminExists = db.prepare('SELECT id FROM admin_users WHERE username = ?').get('admin');
-  if (!adminExists) {
+  // Create default admin user ONLY if zero admin accounts exist (safe after renaming default username)
+  const adminCount = db.prepare('SELECT COUNT(*) as cnt FROM admin_users').get().cnt;
+  if (adminCount === 0) {
+    const initialUser = (process.env.ADMIN_INITIAL_USERNAME || 'admin').trim() || 'admin';
     const initialPass = process.env.ADMIN_INITIAL_PASSWORD || 'admin123';
     const hash = bcrypt.hashSync(initialPass, 10);
-    db.prepare('INSERT INTO admin_users (username, password) VALUES (?, ?)').run('admin', hash);
-    console.log('Initialized admin account (username: admin). Please change the default password in Settings.');
+    db.prepare('INSERT INTO admin_users (username, password) VALUES (?, ?)').run(initialUser, hash);
+    console.log(`Initialized admin account (username: ${initialUser}). Please update username & password in Settings.`);
   }
 
   // Default site settings
@@ -1803,7 +2318,8 @@ async function startServer() {
     contact_phone: '',
     instagram: '@island_nutrition',
     facebook: 'https://www.facebook.com/island_nutrition/',
-    twitter: ''
+    twitter: '',
+    admin_path: DEFAULT_ADMIN_PATH
   };
 
   const insertSetting = db.prepare('INSERT OR IGNORE INTO site_settings (key, value) VALUES (?, ?)');
@@ -1817,16 +2333,27 @@ async function startServer() {
   // Seed sample products & categories if empty
   await seedInitialData(db);
 
-  app.listen(PORT, () => {
+  const activeAdminPath = getAdminBasePath();
+  const httpServer = app.listen(PORT, () => {
     console.log('');
     console.log('  ================================================');
     console.log('   Island Nutrition Server');
     console.log(`   Running on http://localhost:${PORT}`);
     console.log('  ================================================');
     console.log(`  Website:     http://localhost:${PORT}`);
-    console.log(`  Admin Panel: http://localhost:${PORT}/admin/login.html`);
+    console.log(`  Admin Panel: http://localhost:${PORT}${activeAdminPath}/login`);
     console.log('');
   });
+
+  // Graceful shutdown for VPS / PM2 / Docker restarts
+  const gracefulShutdown = (signal) => {
+    console.log(`\nReceived ${signal}. Flushing database and closing server...`);
+    try { if (db && typeof db.save === 'function') db.save(); } catch (_) {}
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 startServer().catch(err => {

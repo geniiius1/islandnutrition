@@ -5,7 +5,9 @@ const crypto = require('crypto');
 const sourceDir = path.join(__dirname, 'productsDetails');
 const productImagesDir = path.join(__dirname, 'productImages');
 const legacyDir = path.join(__dirname, 'legacyImages');
-const uploadsDir = path.join(__dirname, 'uploads');
+const uploadsDir = process.env.UPLOADS_DIR
+  ? path.resolve(process.env.UPLOADS_DIR)
+  : path.join(__dirname, 'uploads');
 const CATALOG_SOURCE = 'productsDetails-v4';
 
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });

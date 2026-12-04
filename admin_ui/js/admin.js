@@ -3,8 +3,10 @@
    ============================================================ */
 
 // ===== STATE =====
-const VALID_ADMIN_PAGES = ['dashboard', 'categories', 'products', 'inquiries', 'settings'];
+const VALID_ADMIN_PAGES = ['dashboard', 'categories', 'products', 'inquiries', 'settings', 'security'];
 let currentPage = 'dashboard';
+let adminCsrfToken = '';
+let adminMeta = { username: '', totpEnabled: false, adminBase: '/in-portal', adminPathLocked: false };
 let categories = [];
 let products = [];
 let newProductFiles = [];
@@ -22,13 +24,30 @@ let pendingOpenNewProduct = false;
 let pendingOpenNewCategory = false;
 let _confirmResolver = null;
 
+function getAdminBase() {
+  const meta = document.querySelector('meta[name="admin-base"]');
+  const val = meta && meta.content ? meta.content.trim().replace(/\/+$/, '') : '';
+  if (val && val !== '{{ADMIN_BASE}}') return val;
+  if (adminMeta && adminMeta.adminBase) return adminMeta.adminBase;
+  const firstSeg = window.location.pathname.split('/').filter(Boolean)[0];
+  return firstSeg ? `/${firstSeg}` : '/in-portal';
+}
+
+function adminLoginUrl() {
+  return `${getAdminBase()}/login`;
+}
+
+function adminHomeUrl() {
+  return `${getAdminBase()}/`;
+}
+
 // ===== HELPER: Check if currently on the login page =====
 function isLoginPage() {
   return Boolean(
     document.querySelector('.login-page') ||
     document.getElementById('login-username') ||
-    window.location.pathname.endsWith('login.html') ||
-    window.location.pathname.endsWith('/admin/login')
+    window.location.pathname.endsWith('/login') ||
+    window.location.pathname.endsWith('/login.html')
   );
 }
 
@@ -91,7 +110,10 @@ function syncAdminTheme() {
 function toggleAdminTheme() {
   const next = currentAdminTheme() === 'dark' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', next);
-  try { localStorage.setItem('in_theme', next); } catch (e) {}
+  try {
+    localStorage.removeItem('in_theme');
+    localStorage.setItem('in_theme_v2', next);
+  } catch (e) {}
   syncAdminTheme();
 }
 
@@ -253,15 +275,22 @@ async function checkAuth() {
     const res = await fetch('/api/admin/check', { cache: 'no-store' });
     const data = await res.json();
     if (!data.authenticated) {
-      window.location.href = '/admin/login.html';
+      window.location.href = adminLoginUrl();
       return;
     }
+    adminCsrfToken = data.csrfToken || '';
+    adminMeta = {
+      username: data.username || '',
+      totpEnabled: Boolean(data.totpEnabled),
+      adminBase: data.adminBase || getAdminBase(),
+      adminPathLocked: Boolean(data.adminPathLocked)
+    };
     const usernameEl = document.getElementById('admin-username');
     if (usernameEl) usernameEl.textContent = data.username;
     fetchInquiriesBadge();
     navigateTo(getPageFromHash(), false);
   } catch {
-    window.location.href = '/admin/login.html';
+    window.location.href = adminLoginUrl();
   }
 }
 
@@ -293,17 +322,35 @@ async function checkLoginAuth() {
     const res = await fetch('/api/admin/check', { cache: 'no-store' });
     const data = await res.json();
     if (data.authenticated) {
-      window.location.href = '/admin/index.html';
+      window.location.href = data.adminBase ? `${data.adminBase}/` : adminHomeUrl();
     }
   } catch {
     // Stay on login page
   }
 }
 
+function resetLoginToCredentials() {
+  const credForm = document.getElementById('login-credentials-form');
+  const totpForm = document.getElementById('login-2fa-form');
+  const errorEl = document.getElementById('login-error');
+  if (errorEl) errorEl.style.display = 'none';
+  if (totpForm) {
+    totpForm.style.display = 'none';
+    totpForm.reset();
+  }
+  if (credForm) credForm.style.display = 'block';
+  const submitBtn = document.getElementById('login-submit-btn');
+  if (submitBtn) {
+    submitBtn.disabled = false;
+    submitBtn.textContent = 'Sign In to Dashboard';
+  }
+  document.getElementById('login-password')?.focus();
+}
+
 async function handleLogin(e) {
   e.preventDefault();
   const errorEl = document.getElementById('login-error');
-  const submitBtn = e.target.querySelector('button[type="submit"]') || document.querySelector('.btn-login');
+  const submitBtn = document.getElementById('login-submit-btn') || e.target.querySelector('button[type="submit"]');
   const username = document.getElementById('login-username').value.trim();
   const password = document.getElementById('login-password').value;
 
@@ -321,7 +368,17 @@ async function handleLogin(e) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Login failed');
-    window.location.href = '/admin/index.html';
+
+    if (data.requires2fa) {
+      const credForm = document.getElementById('login-credentials-form');
+      const totpForm = document.getElementById('login-2fa-form');
+      if (credForm) credForm.style.display = 'none';
+      if (totpForm) totpForm.style.display = 'block';
+      setTimeout(() => document.getElementById('login-2fa-code')?.focus(), 40);
+      return;
+    }
+
+    window.location.href = data.adminBase ? `${data.adminBase}/` : adminHomeUrl();
   } catch (err) {
     if (errorEl) {
       errorEl.textContent = err.message || 'Login failed';
@@ -334,11 +391,51 @@ async function handleLogin(e) {
   }
 }
 
+async function handleVerify2fa(e) {
+  e.preventDefault();
+  const errorEl = document.getElementById('login-error');
+  const submitBtn = document.getElementById('login-2fa-submit-btn');
+  const code = (document.getElementById('login-2fa-code')?.value || '').trim();
+
+  if (errorEl) errorEl.style.display = 'none';
+
+  try {
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Verifying...';
+    }
+    const res = await fetch('/api/admin/login/verify-2fa', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Verification failed');
+    window.location.href = data.adminBase ? `${data.adminBase}/` : adminHomeUrl();
+  } catch (err) {
+    if (errorEl) {
+      errorEl.textContent = err.message || 'Verification failed';
+      errorEl.style.display = 'block';
+    }
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Verify & Sign In';
+    }
+    document.getElementById('login-2fa-code')?.select();
+  }
+}
+
 async function logout() {
   try {
-    await fetch('/api/admin/logout', { method: 'POST' });
+    const res = await fetch('/api/admin/logout', {
+      method: 'POST',
+      headers: adminCsrfToken ? { 'X-CSRF-Token': adminCsrfToken } : {}
+    });
+    const data = await res.json().catch(() => ({}));
+    window.location.href = data.adminBase ? `${data.adminBase}/login` : adminLoginUrl();
+    return;
   } catch (_) {}
-  window.location.href = '/admin/login.html';
+  window.location.href = adminLoginUrl();
 }
 
 // ===== SIDEBAR =====
@@ -416,6 +513,10 @@ async function navigateTo(page, updateHash = true) {
       if (headerTitle) headerTitle.textContent = 'Settings';
       loadSettingsPage(content);
       break;
+    case 'security':
+      if (headerTitle) headerTitle.textContent = 'Security & Access';
+      loadSecurityPage(content);
+      break;
   }
 }
 
@@ -431,8 +532,30 @@ async function loadDashboard(container) {
     const totalProds = Number(stats.products) || 0;
     const nfReady = Number(stats.nutritionReadyCount) || 0;
     const unreadCount = Number(stats.unreadInquiries) || 0;
+    const securityTipHtml = (adminMeta.username && adminMeta.username.toLowerCase() === 'admin')
+      ? `
+        <div class="security-tip-banner">
+          <div>
+            <strong style="display:flex;align-items:center;gap:8px;font-size:0.92rem;">
+              <i class="fa-solid fa-shield-halved" style="color:#f59e0b;"></i>
+              Quick Security Tip: Customize your admin username &amp; portal link
+            </strong>
+            <p>Your private portal is active at <code>${escHTML(getAdminBase())}/login</code>. Rename the default <strong>admin</strong> username or turn on optional 2FA in seconds.</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn-admin btn-admin-secondary" onclick="copyToClipboard(window.location.origin + getAdminBase() + '/login', 'Portal login link copied')">
+              <i class="fa-regular fa-copy"></i> Copy Link
+            </button>
+            <button type="button" class="btn-admin btn-admin-primary" onclick="navigateTo('security')">
+              <i class="fa-solid fa-shield-halved"></i> Open Security
+            </button>
+          </div>
+        </div>
+      `
+      : '';
 
     container.innerHTML = `
+      ${securityTipHtml}
       <div class="dash-welcome-bar">
         <div>
           <h2 class="dash-welcome-title">Catalog Control Center</h2>
@@ -444,6 +567,9 @@ async function loadDashboard(container) {
           </button>
           <button type="button" class="btn-admin btn-admin-secondary" onclick="quickAddCategoryFromDashboard()">
             <i class="fa-solid fa-folder-plus"></i> New Category
+          </button>
+          <button type="button" class="btn-admin btn-admin-secondary" onclick="navigateTo('security')">
+            <i class="fa-solid fa-shield-halved"></i> Security
           </button>
         </div>
       </div>
@@ -1272,11 +1398,35 @@ async function showProductForm(id = null, initialTab = 'basics') {
 
       <div class="product-editor-layout">
         <div class="product-editor-main">
-        <form id="product-form" class="admin-form" onsubmit="saveProduct(event)">
+        <form id="product-form" class="admin-form" onsubmit="saveProduct(event)" novalidate>
           <input type="hidden" id="product-id" value="${product ? Number(product.id) : ''}">
 
           <!-- TAB 1: BASICS, PLACEMENT, PHOTOS & FLAVORS -->
           <div class="studio-panel ${activeProductEditorTab === 'basics' ? 'active' : ''}" id="studio-panel-basics">
+            ${!product ? `
+              <section class="form-section starter-templates-section">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+                  <div>
+                    <h4 style="margin-bottom:2px;"><i class="fa-solid fa-wand-magic-sparkles" style="margin-right:6px;"></i>Quick Start Template (Optional)</h4>
+                    <p class="section-help" style="margin-bottom:0;">Pre-fill the right pack format, nutrition table layout, and dosage icons in 1 click.</p>
+                  </div>
+                </div>
+                <div class="starter-template-grid">
+                  <button type="button" class="starter-template-btn" data-starter="protein" onclick="applyNewProductStarter('protein')">
+                    <i class="fa-solid fa-jar"></i>
+                    <span><strong>Protein / Gainer Tub</strong><small>Serving + 100 g table · 3-step powder icons</small></span>
+                  </button>
+                  <button type="button" class="starter-template-btn" data-starter="pwo" onclick="applyNewProductStarter('pwo')">
+                    <i class="fa-solid fa-bolt"></i>
+                    <span><strong>Pre-Workout / PWO</strong><small>1 &amp; 2 scoops + % DRI · caffeine notice</small></span>
+                  </button>
+                  <button type="button" class="starter-template-btn" data-starter="capsule" onclick="applyNewProductStarter('capsule')">
+                    <i class="fa-solid fa-capsules"></i>
+                    <span><strong>Capsules / Vitamins</strong><small>Active ingredients + % DRI · 2-step icons</small></span>
+                  </button>
+                </div>
+              </section>
+            ` : ''}
             <section class="form-section">
               <h4>Product Basics</h4>
               <p class="section-help">Core details displayed on catalog cards and the product page header.</p>
@@ -1287,7 +1437,7 @@ async function showProductForm(id = null, initialTab = 'basics') {
                 </div>
                 <div class="form-group">
                   <label for="product-category">Primary Category *</label>
-                  <select id="product-category" required>
+                  <select id="product-category" required onchange="syncExtraCategoryChips()">
                     <option value="">Select Category</option>
                     ${categories.map(c => `
                       <option value="${Number(c.id)}" ${product && Number(product.category_id) === Number(c.id) ? 'selected' : ''}>${escHTML(c.name)}</option>
@@ -1440,6 +1590,13 @@ async function showProductForm(id = null, initialTab = 'basics') {
               <button type="button" class="btn-add-row" onclick="addFlavorRow()"><i class="fa-solid fa-plus" style="margin-right:4px;"></i> Add Flavor</button>
               <div id="variant-sync-helper" class="variant-sync-banner"></div>
             </section>
+
+            <div class="studio-step-footer">
+              <span></span>
+              <button type="button" class="btn-admin btn-admin-secondary" onclick="switchProductEditorTab('nutrition', true)">
+                Next: Nutrition Tables <i class="fa-solid fa-arrow-right" style="margin-left:6px;"></i>
+              </button>
+            </div>
           </div>
 
           <!-- TAB 2: NUTRITION FACTS TABLE BUILDER -->
@@ -1525,6 +1682,15 @@ async function showProductForm(id = null, initialTab = 'basics') {
                 </div>
               </details>
             </section>
+
+            <div class="studio-step-footer">
+              <button type="button" class="btn-admin btn-admin-secondary" onclick="switchProductEditorTab('basics', true)">
+                <i class="fa-solid fa-arrow-left" style="margin-right:6px;"></i> Back: Basics &amp; Photos
+              </button>
+              <button type="button" class="btn-admin btn-admin-secondary" onclick="switchProductEditorTab('usage', true)">
+                Next: How to Use &amp; Ingredients <i class="fa-solid fa-arrow-right" style="margin-left:6px;"></i>
+              </button>
+            </div>
           </div>
 
           <!-- TAB 3: HOW TO USE, QUICK-GUIDE ICONS, STORAGE & INGREDIENTS -->
@@ -1577,6 +1743,13 @@ async function showProductForm(id = null, initialTab = 'basics') {
                 </div>
               </div>
             </section>
+
+            <div class="studio-step-footer">
+              <button type="button" class="btn-admin btn-admin-secondary" onclick="switchProductEditorTab('nutrition', true)">
+                <i class="fa-solid fa-arrow-left" style="margin-right:6px;"></i> Back: Nutrition Tables
+              </button>
+              <span></span>
+            </div>
           </div>
 
           <div class="form-actions">
@@ -1647,6 +1820,7 @@ async function showProductForm(id = null, initialTab = 'basics') {
 
   reindexAllImageBadges();
   reindexFlavorRows();
+  syncExtraCategoryChips();
   updateLiveBadgePreview();
   const productForm = document.getElementById('product-form');
   if (productForm) {
@@ -1668,7 +1842,7 @@ async function showProductForm(id = null, initialTab = 'basics') {
   });
 }
 
-function switchProductEditorTab(tabName) {
+function switchProductEditorTab(tabName, scrollTop = false) {
   activeProductEditorTab = tabName;
   document.querySelectorAll('.studio-tab').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.editorTab === tabName);
@@ -1680,6 +1854,98 @@ function switchProductEditorTab(tabName) {
   if (tabName === 'nutrition') switchStudioPreviewMode('label');
   else if (tabName === 'usage') switchStudioPreviewMode('usage');
   else switchStudioPreviewMode('card');
+  if (scrollTop) {
+    document.querySelector('.product-studio-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+function syncExtraCategoryChips() {
+  const primaryId = Number(document.getElementById('product-category')?.value || 0);
+  document.querySelectorAll('#product-extra-categories .extra-cat-chip').forEach(chip => {
+    const cb = chip.querySelector('.extra-category-cb');
+    if (!cb) return;
+    const isPrimary = primaryId > 0 && Number(cb.value) === primaryId;
+    chip.classList.toggle('is-primary-cat', isPrimary);
+    cb.disabled = isPrimary;
+    if (isPrimary) cb.checked = false;
+    let tag = chip.querySelector('.extra-cat-primary-tag');
+    if (isPrimary && !tag) {
+      tag = document.createElement('span');
+      tag.className = 'extra-cat-primary-tag';
+      tag.textContent = 'Primary';
+      chip.appendChild(tag);
+    } else if (!isPrimary && tag) {
+      tag.remove();
+    }
+  });
+}
+
+function applyNewProductStarter(kind) {
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.value = v;
+  };
+  if (!nfBuilderState) nfBuilderState = createEmptyNfState();
+  nfBuilderState.tables = [];
+  nfBuilderState.allergens = '';
+  nfBuilderState.caffeineNote = '';
+  setVal('nf-allergens', '');
+  setVal('nf-caffeine', '');
+
+  if (kind === 'protein') {
+    setVal('product-weight', '2000 g');
+    setVal('product-servings', '67');
+    setVal('nf-title', 'Nutrition Facts');
+    setVal('nf-subtitle', 'NÄRINGSVÄRDE');
+    setVal('nf-serving-size', '30 g');
+    setVal('nf-allergens', 'Contains MILK.');
+    setVal('product-usage-en', 'Directions: Mix 1 serving (30 g) with 300–400 ml water or milk. Use 1–2 times daily.');
+    setVal('product-usage-sv', 'Användning: Blanda 1 portion (30 g) med 3–4 dl vatten eller mjölk. Använd 1–2 gånger per dag.');
+    nfBuilderState.title = 'Nutrition Facts';
+    nfBuilderState.subtitle = 'NÄRINGSVÄRDE';
+    nfBuilderState.servingSize = '30 g';
+    nfBuilderState.allergens = 'Contains MILK.';
+    nfAddTablePreset('nutrition');
+    nfApplyQuickGuidePreset('powder');
+    showAdminToast('Loaded Protein / Gainer starter template', 'success');
+  } else if (kind === 'pwo') {
+    setVal('product-weight', '320 g');
+    setVal('product-servings', '40');
+    setVal('nf-title', 'Nutrition Facts');
+    setVal('nf-subtitle', 'AKTIVA INGREDIENSER');
+    setVal('nf-serving-size', 'approx. 8 g');
+    setVal('nf-caffeine', 'Contains caffeine. Not recommended for children or pregnant women.');
+    setVal('product-usage-en', 'Directions: Mix 1–2 scoops (8–16 g) with 300–400 ml cold water 30 minutes before training.');
+    setVal('product-usage-sv', 'Användning: Blanda 1–2 skopor (8–16 g) med 3–4 dl kallt vatten 30 minuter före träning.');
+    nfBuilderState.title = 'Nutrition Facts';
+    nfBuilderState.subtitle = 'AKTIVA INGREDIENSER';
+    nfBuilderState.servingSize = 'approx. 8 g';
+    nfBuilderState.caffeineNote = 'Contains caffeine. Not recommended for children or pregnant women.';
+    nfAddTablePreset('pwo');
+    nfApplyQuickGuidePreset('powder');
+    showAdminToast('Loaded Pre-Workout / PWO starter template', 'success');
+  } else if (kind === 'capsule') {
+    setVal('product-weight', '60 capsules');
+    setVal('product-servings', '30');
+    setVal('nf-title', 'Nutrition Facts');
+    setVal('nf-subtitle', 'AKTIVA ÄMNEN');
+    setVal('nf-serving-size', '2 capsules');
+    setVal('product-usage-en', 'Recommended daily dose: 2 capsules daily with a meal. Do not exceed the recommended daily dose.');
+    setVal('product-usage-sv', 'Rekommenderad daglig dos: 2 kapslar dagligen i samband med måltid. Den rekommenderade dagliga dosen får inte överskridas.');
+    nfBuilderState.title = 'Nutrition Facts';
+    nfBuilderState.subtitle = 'AKTIVA ÄMNEN';
+    nfBuilderState.servingSize = '2 capsules';
+    nfAddTablePreset('active');
+    nfApplyQuickGuidePreset('capsule');
+    showAdminToast('Loaded Capsules / Vitamins starter template', 'success');
+  }
+
+  document.querySelectorAll('.starter-template-btn').forEach(btn => {
+    btn.classList.toggle('is-selected', btn.dataset.starter === kind);
+  });
+  markProductFormDirty(true);
+  renderAdminNutritionPreview();
+  refreshProductLivePreview();
 }
 
 function switchStudioPreviewMode(mode) {
@@ -3205,7 +3471,7 @@ async function loadSettingsPage(container) {
                 <input type="url" id="setting-twitter" value="${escHTML(settings.twitter && settings.twitter !== '#' ? settings.twitter : '')}" placeholder="https://x.com/...">
               </div>
             </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;padding-top:16px;border-top:1px solid var(--admin-border);">
+            <div style="display:flex;justify-content:space-between;align-items:center;padding-top:16px;border-top:1px solid var(--admin-border);flex-wrap:wrap;gap:12px;">
               <span class="form-shortcut-hint"><kbd>Ctrl</kbd> + <kbd>S</kbd> to save</span>
               <button type="submit" class="btn-admin btn-admin-primary" id="settings-submit-btn">Save Settings</button>
             </div>
@@ -3215,10 +3481,209 @@ async function loadSettingsPage(container) {
 
       <div class="admin-card">
         <div class="admin-card-header">
-          <h3 class="admin-card-title">Change Password</h3>
+          <div>
+            <h3 class="admin-card-title"><i class="fa-solid fa-shield-halved" style="margin-right:8px;"></i>Security, Private Link &amp; Optional 2FA</h3>
+            <p class="section-help" style="margin:4px 0 0;">Manage your private admin URL, username, password, optional Google Authenticator 2FA, and login history.</p>
+          </div>
+          <button type="button" class="btn-admin btn-admin-primary" onclick="navigateTo('security')">
+            Open Security Center <i class="fa-solid fa-arrow-right" style="margin-left:6px;"></i>
+          </button>
+        </div>
+      </div>
+    `;
+  } catch (err) {
+    container.innerHTML = '<p>Failed to load settings</p>';
+  }
+}
+
+// ===== SECURITY & ACCOUNT CENTER =====
+const AUDIT_EVENT_LABELS = {
+  login_success: 'Signed In',
+  login_2fa_success: 'Signed In (2FA)',
+  login_2fa_backup: 'Signed In (Backup Code)',
+  login_failed: 'Failed Login Attempt',
+  login_2fa_failed: 'Failed 2FA Code',
+  login_locked: 'Account Temporarily Locked',
+  logout: 'Signed Out',
+  username_changed: 'Username Changed',
+  password_changed: 'Password Changed',
+  portal_path_changed: 'Portal Link Changed',
+  '2fa_enabled': '2FA Enabled',
+  '2fa_disabled': '2FA Disabled',
+  csrf_origin_blocked: 'Blocked Cross-Origin Request',
+  csrf_token_invalid: 'Invalid Security Token'
+};
+
+async function loadSecurityPage(container) {
+  try {
+    const sec = await fetchAPI('/api/admin/security');
+    if (!sec) return;
+    adminMeta.username = sec.username || adminMeta.username;
+    adminMeta.totpEnabled = Boolean(sec.totpEnabled);
+    adminMeta.adminBase = sec.adminBase || getAdminBase();
+    adminMeta.adminPathLocked = Boolean(sec.adminPathLocked);
+
+    const fullPortalUrl = `${window.location.origin}${sec.adminBase}/login`;
+    const slugOnly = sec.adminBase.replace(/^\/+/, '');
+
+    container.innerHTML = `
+      <div class="security-status-grid">
+        <div class="security-status-card">
+          <div class="security-status-top">
+            <span><i class="fa-solid fa-link" style="margin-right:6px;"></i>Private Login Link</span>
+            <span class="security-pill is-ok"><i class="fa-solid fa-eye-slash"></i> Hidden</span>
+          </div>
+          <div class="security-status-val">${escHTML(sec.adminBase)}/login</div>
+          <div style="font-size:0.78rem;color:var(--admin-text-muted);"><code>/admin</code> returns 404 Not Found.</div>
+        </div>
+
+        <div class="security-status-card">
+          <div class="security-status-top">
+            <span><i class="fa-solid fa-mobile-screen-button" style="margin-right:6px;"></i>Two-Factor Auth</span>
+            <span class="security-pill ${sec.totpEnabled ? 'is-ok' : 'is-muted'}">
+              ${sec.totpEnabled ? '<i class="fa-solid fa-check"></i> Enabled' : 'Optional (Off)'}
+            </span>
+          </div>
+          <div class="security-status-val">${sec.totpEnabled ? 'Authenticator Active' : 'Password Only'}</div>
+          <div style="font-size:0.78rem;color:var(--admin-text-muted);">
+            ${sec.totpEnabled ? `${sec.backupCodesRemaining} recovery backup code${sec.backupCodesRemaining === 1 ? '' : 's'} left` : 'Turn on anytime below with 1 click.'}
+          </div>
+        </div>
+
+        <div class="security-status-card">
+          <div class="security-status-top">
+            <span><i class="fa-solid fa-user-shield" style="margin-right:6px;"></i>Account &amp; Session</span>
+            <span class="security-pill ${sec.isDefaultUsername ? 'is-warn' : 'is-ok'}">
+              ${sec.isDefaultUsername ? 'Default Name' : 'Customized'}
+            </span>
+          </div>
+          <div class="security-status-val">${escHTML(sec.username)}</div>
+          <div style="font-size:0.78rem;color:var(--admin-text-muted);">CSRF shield &amp; 2h auto-lock active.</div>
+        </div>
+      </div>
+
+      <!-- 1. Private Admin Portal Link -->
+      <div class="admin-card" style="margin-bottom: 24px;">
+        <div class="admin-card-header">
+          <div>
+            <h3 class="admin-card-title"><i class="fa-solid fa-key" style="margin-right:8px;"></i>Private Admin Portal Link</h3>
+            <p class="section-help" style="margin:4px 0 0;">Bookmark this private link — standard URLs like <code>/admin</code> return 404 Not Found.</p>
+          </div>
+          <button type="button" class="btn-admin btn-admin-secondary" onclick="copyToClipboard('${escHTML(fullPortalUrl)}', 'Admin login link copied')">
+            <i class="fa-regular fa-copy"></i> Copy Link
+          </button>
         </div>
         <div style="padding: 24px;">
+          <div class="portal-url-box">
+            <span class="portal-url-code">${escHTML(fullPortalUrl)}</span>
+            <button type="button" class="btn-admin btn-admin-secondary" onclick="copyToClipboard('${escHTML(fullPortalUrl)}', 'Portal URL copied')" style="padding:6px 12px;font-size:0.8rem;">
+              <i class="fa-regular fa-copy"></i> Copy
+            </button>
+          </div>
+          ${sec.adminPathLocked ? `
+            <p style="font-size:0.86rem;color:var(--admin-text-muted);">
+              <i class="fa-solid fa-lock" style="margin-right:6px;"></i>
+              This URL is currently locked by the server's <code>ADMIN_PATH</code> environment variable.
+            </p>
+          ` : `
+            <form id="portal-path-form" class="admin-form" onsubmit="updatePortalPath(event)">
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="new-portal-path">Custom Portal Slug</label>
+                  <input type="text" id="new-portal-path" required value="${escHTML(slugOnly)}" placeholder="e.g. in-portal or island-hub-26" pattern="[A-Za-z0-9][A-Za-z0-9_-]{2,46}[A-Za-z0-9]">
+                  <small style="display:block;margin-top:4px;opacity:0.7;font-size:0.76rem;">4–48 characters (letters, numbers, hyphens). Avoid obvious words like "admin".</small>
+                </div>
+                <div class="form-group">
+                  <label for="portal-path-password">Confirm Current Password</label>
+                  <div class="password-input-wrap">
+                    <input type="password" id="portal-path-password" required autocomplete="current-password" placeholder="Enter your password to confirm">
+                    <button type="button" class="password-toggle-btn" onclick="togglePasswordField('portal-path-password', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
+                  </div>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:flex-end;">
+                <button type="submit" class="btn-admin btn-admin-primary" id="portal-path-submit-btn">Update Private Link</button>
+              </div>
+            </form>
+          `}
+        </div>
+      </div>
+
+      <!-- 2. Optional Two-Factor Authentication (2FA) -->
+      <div class="admin-card" style="margin-bottom: 24px;">
+        <div class="admin-card-header">
+          <div>
+            <h3 class="admin-card-title">
+              <i class="fa-solid fa-shield-halved" style="margin-right:8px;"></i>
+              Two-Factor Authentication (Optional)
+            </h3>
+            <p class="section-help" style="margin:4px 0 0;">Protect logins with a 6-digit code from Google Authenticator, Authy, or Apple Passwords.</p>
+          </div>
+          <span class="security-pill ${sec.totpEnabled ? 'is-ok' : 'is-muted'}">
+            ${sec.totpEnabled ? 'Enabled' : 'Disabled'}
+          </span>
+        </div>
+        <div style="padding: 24px;" id="totp-section-body">
+          ${sec.totpEnabled ? `
+            <p style="font-size:0.9rem;color:var(--admin-text-secondary);margin-bottom:16px;">
+              Your account is protected by Two-Factor Authentication. You have <strong>${sec.backupCodesRemaining}</strong> one-time recovery backup code${sec.backupCodesRemaining === 1 ? '' : 's'} remaining.
+            </p>
+            <form id="disable-2fa-form" class="admin-form" onsubmit="disableAdmin2fa(event)">
+              <div class="form-row" style="align-items:end;">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="disable-2fa-password">Current Password (to turn off 2FA)</label>
+                  <div class="password-input-wrap">
+                    <input type="password" id="disable-2fa-password" required autocomplete="current-password" placeholder="Enter current password">
+                    <button type="button" class="password-toggle-btn" onclick="togglePasswordField('disable-2fa-password', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
+                  </div>
+                </div>
+                <div style="display:flex;justify-content:flex-end;">
+                  <button type="submit" class="btn-admin btn-admin-danger-solid" id="disable-2fa-btn">Disable 2FA</button>
+                </div>
+              </div>
+            </form>
+          ` : `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
+              <p style="font-size:0.9rem;color:var(--admin-text-secondary);max-width:560px;margin:0;">
+                2FA is completely optional — leave it off for quick password sign-in, or enable it anytime for maximum protection. We'll also give you 6 one-time recovery backup codes.
+              </p>
+              <button type="button" class="btn-admin btn-admin-primary" id="start-2fa-btn" onclick="start2faSetup()">
+                <i class="fa-solid fa-qrcode"></i> Set Up 2FA
+              </button>
+            </div>
+            <div id="totp-setup-container"></div>
+          `}
+        </div>
+      </div>
+
+      <!-- 3. Username & Password -->
+      <div class="admin-card" style="margin-bottom: 24px;">
+        <div class="admin-card-header">
+          <h3 class="admin-card-title"><i class="fa-solid fa-user-lock" style="margin-right:8px;"></i>Account Username &amp; Password</h3>
+        </div>
+        <div style="padding: 24px;">
+          <form id="username-form" class="admin-form" onsubmit="changeAdminUsername(event)" style="padding-bottom:24px;margin-bottom:24px;border-bottom:1px solid var(--admin-border);">
+            <h4 style="font-size:0.95rem;margin-bottom:14px;">Change Username</h4>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="new-admin-username">Username</label>
+                <input type="text" id="new-admin-username" required value="${escHTML(sec.username)}" placeholder="Choose a unique username" autocomplete="username">
+              </div>
+              <div class="form-group">
+                <label for="username-current-password">Current Password</label>
+                <div class="password-input-wrap">
+                  <input type="password" id="username-current-password" required autocomplete="current-password" placeholder="Confirm with password">
+                  <button type="button" class="password-toggle-btn" onclick="togglePasswordField('username-current-password', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;">
+              <button type="submit" class="btn-admin btn-admin-secondary" id="username-submit-btn">Save Username</button>
+            </div>
+          </form>
+
           <form id="password-form" class="admin-form" onsubmit="changePassword(event)">
+            <h4 style="font-size:0.95rem;margin-bottom:14px;">Change Password</h4>
             <div class="form-group">
               <label for="current-password">Current Password</label>
               <div class="password-input-wrap">
@@ -3230,8 +3695,12 @@ async function loadSettingsPage(container) {
               <div class="form-group">
                 <label for="new-password">New Password (min 8 characters)</label>
                 <div class="password-input-wrap">
-                  <input type="password" id="new-password" required minlength="8" autocomplete="new-password">
+                  <input type="password" id="new-password" required minlength="8" autocomplete="new-password" oninput="updatePasswordStrengthMeter(this.value)">
                   <button type="button" class="password-toggle-btn" onclick="togglePasswordField('new-password', this)" aria-label="Show password"><i class="fa-regular fa-eye"></i></button>
+                </div>
+                <div class="pw-strength-wrap">
+                  <div class="pw-strength-track"><div class="pw-strength-fill" id="pw-strength-fill"></div></div>
+                  <span class="pw-strength-label" id="pw-strength-label">Use 12+ characters with letters, numbers &amp; symbols.</span>
                 </div>
               </div>
               <div class="form-group">
@@ -3242,15 +3711,240 @@ async function loadSettingsPage(container) {
                 </div>
               </div>
             </div>
-            <div style="display:flex;justify-content:flex-end;padding-top:16px;border-top:1px solid var(--admin-border);">
+            <div style="display:flex;justify-content:flex-end;padding-top:8px;">
               <button type="submit" class="btn-admin btn-admin-primary" id="password-submit-btn">Change Password</button>
             </div>
           </form>
         </div>
       </div>
+
+      <!-- 4. Recent Security Activity -->
+      <div class="admin-card">
+        <div class="admin-card-header">
+          <h3 class="admin-card-title"><i class="fa-solid fa-clock-rotate-left" style="margin-right:8px;"></i>Recent Security Activity</h3>
+        </div>
+        <div style="padding: 16px 24px; overflow-x: auto;">
+          ${sec.auditLogs && sec.auditLogs.length ? `
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th>Event</th>
+                  <th>Account</th>
+                  <th>IP Address</th>
+                  <th>Details</th>
+                  <th>When</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${sec.auditLogs.map(log => {
+                  const pillCls = log.status === 'danger' ? 'is-danger' : (log.status === 'warn' ? 'is-warn' : 'is-ok');
+                  const label = AUDIT_EVENT_LABELS[log.event_type] || log.event_type;
+                  return `
+                    <tr>
+                      <td><span class="security-pill ${pillCls}">${escHTML(label)}</span></td>
+                      <td><strong>${escHTML(log.username || '—')}</strong></td>
+                      <td><code>${escHTML(log.ip || '—')}</code></td>
+                      <td style="color:var(--admin-text-secondary);">${escHTML(log.detail || '—')}</td>
+                      <td style="color:var(--admin-text-muted);white-space:nowrap;">${escHTML(formatDate(log.created_at))}</td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          ` : '<p style="color:var(--admin-text-muted);padding:12px 0;">No security events recorded yet.</p>'}
+        </div>
+      </div>
     `;
   } catch (err) {
-    container.innerHTML = '<p>Failed to load settings</p>';
+    container.innerHTML = '<p>Failed to load security center</p>';
+  }
+}
+
+function updatePasswordStrengthMeter(val) {
+  const fill = document.getElementById('pw-strength-fill');
+  const label = document.getElementById('pw-strength-label');
+  if (!fill || !label) return;
+  const s = String(val || '');
+  if (!s) {
+    fill.style.width = '0%';
+    label.textContent = 'Use 12+ characters with letters, numbers & symbols.';
+    return;
+  }
+  let score = 0;
+  if (s.length >= 8) score++;
+  if (s.length >= 12) score++;
+  if (/[a-z]/.test(s) && /[A-Z]/.test(s)) score++;
+  if (/\d/.test(s)) score++;
+  if (/[^A-Za-z0-9]/.test(s)) score++;
+
+  const levels = [
+    { pct: '20%', color: '#ef4444', text: 'Weak — make it longer' },
+    { pct: '40%', color: '#f59e0b', text: 'Fair — add numbers or symbols' },
+    { pct: '65%', color: '#eab308', text: 'Good — 12+ characters recommended' },
+    { pct: '85%', color: '#10b981', text: 'Strong password' },
+    { pct: '100%', color: '#10b981', text: 'Very strong password' }
+  ];
+  const lvl = levels[Math.min(4, Math.max(0, score - 1))];
+  fill.style.width = lvl.pct;
+  fill.style.backgroundColor = lvl.color;
+  label.textContent = lvl.text;
+}
+
+async function updatePortalPath(e) {
+  e.preventDefault();
+  const btn = document.getElementById('portal-path-submit-btn');
+  const adminPath = (document.getElementById('new-portal-path')?.value || '').trim();
+  const currentPassword = document.getElementById('portal-path-password')?.value || '';
+  try {
+    if (btn) { btn.disabled = true; btn.textContent = 'Updating...'; }
+    const data = await fetchMutate('/api/admin/security/portal-path', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ adminPath, currentPassword })
+    });
+    showAdminToast(`Portal link moved to ${data.adminBase}/login — redirecting...`, 'success');
+    setTimeout(() => {
+      window.location.href = `${data.adminBase}/#security`;
+    }, 900);
+  } catch (err) {
+    showAdminToast(err.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = 'Update Private Link'; }
+  }
+}
+
+async function changeAdminUsername(e) {
+  e.preventDefault();
+  const btn = document.getElementById('username-submit-btn');
+  const newUsername = (document.getElementById('new-admin-username')?.value || '').trim();
+  const currentPassword = document.getElementById('username-current-password')?.value || '';
+  try {
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+    const data = await fetchMutate('/api/admin/account', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newUsername, currentPassword })
+    });
+    adminMeta.username = data.username;
+    const headerUser = document.getElementById('admin-username');
+    if (headerUser) headerUser.textContent = data.username;
+    showAdminToast(`Username updated to "${data.username}"`, 'success');
+    loadSecurityPage(document.getElementById('admin-content'));
+  } catch (err) {
+    showAdminToast(err.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = 'Save Username'; }
+  }
+}
+
+async function start2faSetup() {
+  const btn = document.getElementById('start-2fa-btn');
+  const wrap = document.getElementById('totp-setup-container');
+  if (!wrap) return;
+  try {
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Generating...'; }
+    const data = await fetchMutate('/api/admin/2fa/setup', { method: 'POST' });
+    wrap.innerHTML = `
+      <div class="totp-setup-panel">
+        <div class="totp-qr-frame">
+          <img src="${escHTML(data.qrDataUrl)}" alt="2FA Authenticator QR Code">
+        </div>
+        <div>
+          <strong style="display:block;font-size:0.95rem;margin-bottom:6px;">Step 1: Scan with your authenticator app</strong>
+          <p style="font-size:0.84rem;color:var(--admin-text-secondary);margin-bottom:8px;">
+            Open Google Authenticator, Authy, or Apple Passwords and scan the QR code — or copy the setup key manually:
+          </p>
+          <div class="totp-secret-row">
+            <code class="totp-secret-code">${escHTML(data.formattedSecret)}</code>
+            <button type="button" class="btn-admin btn-admin-secondary" style="padding:6px 12px;font-size:0.78rem;" onclick="copyToClipboard('${escHTML(data.secret)}', '2FA setup key copied')">
+              <i class="fa-regular fa-copy"></i> Copy Key
+            </button>
+          </div>
+          <form onsubmit="confirmEnable2fa(event)" class="admin-form">
+            <strong style="display:block;font-size:0.95rem;margin-bottom:8px;">Step 2: Enter the 6-digit code to activate</strong>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+              <input type="text" id="totp-verify-code" class="totp-code-input" required placeholder="000 000" maxlength="10" style="max-width:210px;" autocomplete="one-time-code">
+              <button type="submit" class="btn-admin btn-admin-primary" id="confirm-2fa-btn">Activate 2FA</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+    setTimeout(() => document.getElementById('totp-verify-code')?.focus(), 50);
+  } catch (err) {
+    showAdminToast(err.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-qrcode"></i> Regenerate QR'; }
+  }
+}
+
+async function confirmEnable2fa(e) {
+  e.preventDefault();
+  const btn = document.getElementById('confirm-2fa-btn');
+  const code = (document.getElementById('totp-verify-code')?.value || '').trim();
+  try {
+    if (btn) { btn.disabled = true; btn.textContent = 'Activating...'; }
+    const data = await fetchMutate('/api/admin/2fa/enable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    });
+    adminMeta.totpEnabled = true;
+    showAdminToast('2FA enabled! Save your recovery backup codes below.', 'success');
+    const body = document.getElementById('totp-section-body');
+    window.__latestBackupCodesText = (data.backupCodes || []).join('\n');
+    if (body) {
+      body.innerHTML = `
+        <div class="backup-codes-box">
+          <strong style="display:flex;align-items:center;gap:8px;font-size:0.95rem;color:#10b981;">
+            <i class="fa-solid fa-circle-check"></i> Two-Factor Authentication is now active!
+          </strong>
+          <p style="font-size:0.84rem;color:var(--admin-text-secondary);margin-top:6px;">
+            Save these 6 one-time recovery codes in a safe place. Each code can sign you in once if you lose access to your phone.
+          </p>
+          <div class="backup-codes-grid">
+            ${(data.backupCodes || []).map(c => `<div class="backup-code-chip">${escHTML(c)}</div>`).join('')}
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <button type="button" class="btn-admin btn-admin-primary" onclick="copyToClipboard(window.__latestBackupCodesText, 'Backup codes copied')">
+              <i class="fa-regular fa-copy"></i> Copy All Backup Codes
+            </button>
+            <button type="button" class="btn-admin btn-admin-secondary" onclick="loadSecurityPage(document.getElementById('admin-content'))">
+              Done
+            </button>
+          </div>
+        </div>
+      `;
+    }
+  } catch (err) {
+    showAdminToast(err.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = 'Activate 2FA'; }
+  }
+}
+
+async function disableAdmin2fa(e) {
+  e.preventDefault();
+  const ok = await adminConfirm({
+    title: 'Disable Two-Factor Authentication?',
+    message: 'Your account will return to standard password-only sign-in. You can re-enable 2FA anytime.',
+    confirmText: 'Disable 2FA',
+    danger: true
+  });
+  if (!ok) return;
+
+  const btn = document.getElementById('disable-2fa-btn');
+  const currentPassword = document.getElementById('disable-2fa-password')?.value || '';
+  try {
+    if (btn) { btn.disabled = true; btn.textContent = 'Disabling...'; }
+    await fetchMutate('/api/admin/2fa/disable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword })
+    });
+    adminMeta.totpEnabled = false;
+    showAdminToast('Two-Factor Authentication disabled', 'success');
+    loadSecurityPage(document.getElementById('admin-content'));
+  } catch (err) {
+    showAdminToast(err.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = 'Disable 2FA'; }
   }
 }
 
@@ -3328,6 +4022,7 @@ async function changePassword(e) {
     });
     showAdminToast('Password changed!', 'success');
     document.getElementById('password-form')?.reset();
+    updatePasswordStrengthMeter('');
   } catch (err) {
     showAdminToast(err.message, 'error');
   } finally {
@@ -3724,7 +4419,7 @@ async function fetchAPI(url) {
   if (!res.ok) {
     if (res.status === 401) {
       if (!isLoginPage()) {
-        window.location.href = '/admin/login.html';
+        window.location.href = adminLoginUrl();
       }
       return null;
     }
@@ -3735,10 +4430,14 @@ async function fetchAPI(url) {
 }
 
 async function fetchMutate(url, options = {}) {
-  const res = await fetch(url, options);
+  const headers = new Headers(options.headers || {});
+  if (adminCsrfToken && !headers.has('X-CSRF-Token')) {
+    headers.set('X-CSRF-Token', adminCsrfToken);
+  }
+  const res = await fetch(url, { ...options, headers });
   if (res.status === 401) {
     if (!isLoginPage()) {
-      window.location.href = '/admin/login.html';
+      window.location.href = adminLoginUrl();
     }
     throw new Error('Session expired. Please sign in again.');
   }

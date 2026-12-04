@@ -5,18 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Products - Island Nutrition</title>
   <meta name="description" content="Browse all Island Nutrition supplement categories. From whey protein to pre-workouts, find the perfect supplement for your fitness goals.">
+  <link rel="canonical" href="https://island-nutrition.co/products.html">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Island Nutrition">
+  <meta property="og:url" content="https://island-nutrition.co/products.html">
   <meta property="og:title" content="All Supplements - Island Nutrition Showroom">
   <meta property="og:description" content="Browse all Island Nutrition supplement categories. Crafted in Sweden, Halal suitable, lab tested.">
-  <meta property="og:image" content="/uploads/product_whey-x3-chocolate-muffin.png">
+  <meta property="og:image" content="https://island-nutrition.co/uploads/product_whey-x3-chocolate-muffin.png">
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://island-nutrition.co/uploads/product_whey-x3-chocolate-muffin.png">
   <link rel="icon" type="image/png" href="/assets/images/favicon.png">
+  <meta name="theme-color" content="#070709">
   <script>
     (function() {
       try {
-        var s = localStorage.getItem('in_theme') || 'dark';
-        document.documentElement.setAttribute('data-theme', s);
+        localStorage.removeItem('in_theme');
+        var s = localStorage.getItem('in_theme_v2');
+        document.documentElement.setAttribute('data-theme', (s === 'light' || s === 'dark') ? s : 'dark');
       } catch(e) {}
     })();
   </script>
@@ -28,7 +33,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Outfit:wght@600;700;800;900&display=swap">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></noscript>
-  <link rel="stylesheet" href="/css/style.css?v=20.0">
+  <link rel="stylesheet" href="/css/style.css?v=22.0">
 </head>
 <body>
 
@@ -42,7 +47,7 @@
       </a>
       <div class="nav-links" id="nav-links">
         <a href="/" class="nav-link">Home</a>
-        <a href="/products.html" class="nav-link active">Products</a>
+        <a href="/products.html" class="nav-link active" aria-current="page">Products</a>
         <a href="/about.html" class="nav-link">About</a>
         <a href="/contact.html" class="nav-link">Contact</a>
         <button class="nav-search-btn" aria-label="Search products" title="Search products">
@@ -82,13 +87,13 @@
   <!-- Page Content -->
   <section class="section-sm">
     <div class="container">
-      <div class="section-header animate-on-scroll" style="margin-bottom: 32px;">
+      <div class="section-header" style="margin-bottom: 32px;">
         <h1 class="section-title" id="page-title" style="font-size: clamp(2.5rem, 5vw, 4rem); font-weight: 900; letter-spacing: -1px;">ALL PRODUCTS</h1>
         <p class="section-subtitle" id="page-subtitle">Explore our complete range of quality sports nutrition supplements</p>
       </div>
 
       <!-- Search Bar -->
-      <div class="products-search-wrapper animate-on-scroll">
+      <div class="products-search-wrapper">
         <div class="search-bar">
           <span class="search-icon"><i class="fa-solid fa-magnifying-glass"></i></span>
           <input type="text" id="search-input" aria-label="Search products by name, category, or flavor" placeholder="Search products by name, category, or flavor...">
@@ -99,7 +104,7 @@
       </div>
 
       <!-- Category Filter Pills Bar -->
-      <div class="filter-pills-container animate-on-scroll">
+      <div class="filter-pills-container">
         <div class="filter-pills-bar" id="category-filters">
           <!-- Dynamically populated category chips -->
         </div>
@@ -150,7 +155,7 @@
 
   <button class="back-to-top" aria-label="Back to top"><i class="fa-solid fa-arrow-up"></i></button>
 
-  <script src="/js/app.js?v=20.0"></script>
+  <script src="/js/app.js?v=22.0"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
       loadProductsPage();
