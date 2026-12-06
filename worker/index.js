@@ -1005,7 +1005,7 @@ async function renderProductPageHtml(request, env, url, isHttps) {
     const desc = (product.short_description || product.description || 'Explore nutrition facts, ingredients, and available flavors at Island Nutrition.').slice(0, 200);
     const imageUrl = product.primary_image
       ? `${baseUrl}${product.primary_image}`
-      : `${baseUrl}/assets/images/og-cover.jpg`;
+      : `${baseUrl}/assets/images/og-cover.jpg?v=2`;
     const canonicalUrl = `${baseUrl}/product.html?id=${product.id}`;
 
     const extraProps = [
@@ -1121,7 +1121,7 @@ async function renderCategoryPageHtml(request, env, url, isHttps) {
     const baseUrl = getBaseUrl(request, env);
     const title = `${category.name} Supplements - Island Nutrition`;
     const desc = (category.description || `Browse Island Nutrition ${category.name} supplements crafted in Sweden for peak performance.`).slice(0, 200);
-    const imgPath = category.image || category.preview_image || '/assets/images/og-cover.jpg';
+    const imgPath = category.image || category.preview_image || '/assets/images/og-cover.jpg?v=2';
     const imageUrl = `${baseUrl}${imgPath}`;
     const canonicalUrl = `${baseUrl}/category.html?id=${category.id}`;
 
@@ -1721,14 +1721,14 @@ export default {
       // 4b. Fast path for core static HTML pages (NEVER triggers admin_path D1 query!)
       if (method === 'GET' || method === 'HEAD') {
         if (pathname === '/') {
-          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=1800, stale-while-revalidate=86400', cachePathOverride: '/__html_v2/', bypass: method === 'HEAD' }, async () => {
+          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=1800, stale-while-revalidate=86400', cachePathOverride: '/__html_v3/', bypass: method === 'HEAD' }, async () => {
             const res = await fetchStaticHtml(request, env, '/index.html', { status: 200, isHttps });
             res.headers.set('Link', '</css/style.css?v=24.0>; rel=preload; as=style, </js/app.js?v=24.0>; rel=preload; as=script');
             return res;
           });
         }
         if (pathname === '/products' || pathname === '/about' || pathname === '/contact') {
-          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=1800, stale-while-revalidate=86400', cachePathOverride: `/__html_v2${pathname}`, bypass: method === 'HEAD' }, () =>
+          return await withEdgeCache(request, ctx, { cacheControl: 'public, max-age=0, s-maxage=1800, stale-while-revalidate=86400', cachePathOverride: `/__html_v3${pathname}`, bypass: method === 'HEAD' }, () =>
             fetchStaticHtml(request, env, `${pathname}.html`, { status: 200, isHttps })
           );
         }
