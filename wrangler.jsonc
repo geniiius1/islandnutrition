@@ -38,6 +38,11 @@
       "database_name": "island-nutrition-db",
       "database_id": "0fda23b9-7433-4461-852f-20c2065755f5"
     }
+  ],
+  "send_email": [
+    {
+      "name": "SEND_EMAIL"
+    }
   ]
   // Optional: Enable Cloudflare R2 (10 GB/month free, up to 50 MB per photo) by uncommenting below
   // after running: npx wrangler r2 bucket create island-nutrition-uploads

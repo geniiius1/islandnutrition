@@ -1506,6 +1506,129 @@ async function handleGetProductByIdOrSlug(env, rawParam, isHttps) {
   return jsonResponse(product, { isHttps });
 }
 
+function cleanEmailHeaderValue(value, maxLen = 180) {
+  return String(value ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+/**
+ * Send an email alert for a newly submitted website/wholesale inquiry.
+ * Never throws so database capture in D1 always succeeds cleanly.
+ */
+async function notifyInquiryRecipient(request, env, inquiry) {
+  try {
+    if ((!env.SEND_EMAIL || typeof env.SEND_EMAIL.send !== 'function') && !env.RESEND_API_KEY) {
+      return;
+    }
+
+    const [settingRow, adminBase] = await Promise.all([
+      dbGet(env.DB, "SELECT value FROM site_settings WHERE key = 'contact_email'").catch(() => null),
+      getAdminBasePath(env).catch(() => DEFAULT_ADMIN_PATH)
+    ]);
+
+    const configuredTo = cleanEmailHeaderValue(settingRow?.value || '', 200);
+    const toEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configuredTo) ? configuredTo : 'info@island-nutrition.co';
+    const baseUrl = getBaseUrl(request, env);
+    const senderDomain = new URL(baseUrl).hostname.replace(/^www\./i, '') || 'island-nutrition.co';
+    const fromEmail = `noreply@${senderDomain}`;
+
+    const safeName = cleanEmailHeaderValue(inquiry.name, 120) || 'Website Visitor';
+    const safeEmail = cleanEmailHeaderValue(inquiry.email, 200);
+    const safePhone = cleanEmailHeaderValue(inquiry.phone || '', 60);
+    const safeCompany = cleanEmailHeaderValue(inquiry.company || '', 120);
+    const idTag = inquiry.id ? ` [#${inquiry.id}]` : '';
+    const subject = cleanEmailHeaderValue(
+      `New Island Nutrition Inquiry from ${safeName}${safeCompany ? ` (${safeCompany})` : ''}${idTag}`,
+      200
+    );
+
+    const adminUrl = `${baseUrl}${adminBase}/login`;
+    const receivedAt = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+    const textLines = [
+      'New contact / wholesale inquiry submitted on Island Nutrition:',
+      '',
+      `Name: ${safeName}`,
+      `Email: ${safeEmail}`,
+      safePhone ? `Phone: ${safePhone}` : null,
+      safeCompany ? `Company: ${safeCompany}` : null,
+      `Received: ${receivedAt}`,
+      '',
+      'Message:',
+      String(inquiry.message || '').trim(),
+      '',
+      `View in Admin Portal: ${adminUrl}`
+    ].filter(line => line !== null);
+
+    const htmlMessage = escapeHtmlAttr(String(inquiry.message || '').trim()).replace(/\r?\n/g, '<br>');
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f8fafc;color:#0f172a;font-family:Inter,Segoe UI,Arial,sans-serif;">
+  <div style="max-width:600px;margin:0 auto;padding:24px;">
+    <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:24px;">
+      <p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#0284c7;">Island Nutrition &middot; Website Inquiry</p>
+      <h2 style="margin:0 0 18px;font-size:20px;color:#0f172a;">New message from ${escapeHtmlAttr(safeName)}</h2>
+      <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:18px;">
+        <tr><td style="padding:6px 10px 6px 0;color:#64748b;width:95px;"><strong>Name</strong></td><td style="padding:6px 0;color:#0f172a;">${escapeHtmlAttr(safeName)}</td></tr>
+        <tr><td style="padding:6px 10px 6px 0;color:#64748b;"><strong>Email</strong></td><td style="padding:6px 0;"><a href="mailto:${escapeHtmlAttr(safeEmail)}" style="color:#0284c7;">${escapeHtmlAttr(safeEmail)}</a></td></tr>
+        ${safePhone ? `<tr><td style="padding:6px 10px 6px 0;color:#64748b;"><strong>Phone</strong></td><td style="padding:6px 0;color:#0f172a;">${escapeHtmlAttr(safePhone)}</td></tr>` : ''}
+        ${safeCompany ? `<tr><td style="padding:6px 10px 6px 0;color:#64748b;"><strong>Company</strong></td><td style="padding:6px 0;color:#0f172a;">${escapeHtmlAttr(safeCompany)}</td></tr>` : ''}
+        <tr><td style="padding:6px 10px 6px 0;color:#64748b;"><strong>Received</strong></td><td style="padding:6px 0;color:#475569;">${escapeHtmlAttr(receivedAt)}</td></tr>
+      </table>
+      <div style="background:#f8fafc;border-left:3px solid #0284c7;padding:14px 16px;border-radius:6px;font-size:14px;line-height:1.55;color:#1e293b;">
+        ${htmlMessage}
+      </div>
+      <p style="margin:20px 0 0;font-size:13px;color:#64748b;">
+        Reply directly to this email to answer ${escapeHtmlAttr(safeName)}, or manage inquiries in your
+        <a href="${escapeHtmlAttr(adminUrl)}" style="color:#0284c7;font-weight:600;">Admin Portal</a>.
+      </p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    if (env.SEND_EMAIL && typeof env.SEND_EMAIL.send === 'function') {
+      try {
+        await env.SEND_EMAIL.send({
+          from: { email: fromEmail, name: 'Island Nutrition Website' },
+          to: { email: toEmail, name: 'Island Nutrition' },
+          replyTo: safeEmail ? { email: safeEmail, name: safeName } : undefined,
+          subject,
+          text: textLines.join('\n'),
+          html
+        });
+        return;
+      } catch (cfErr) {
+        console.error('Cloudflare SEND_EMAIL failed:', cfErr?.message || cfErr);
+      }
+    }
+
+    if (env.RESEND_API_KEY) {
+      const resendFrom = cleanEmailHeaderValue(env.RESEND_FROM_EMAIL || '') || `Island Nutrition Website <${fromEmail}>`;
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${env.RESEND_API_KEY}`
+        },
+        body: JSON.stringify({
+          from: resendFrom,
+          to: [toEmail],
+          reply_to: safeEmail || undefined,
+          subject,
+          text: textLines.join('\n'),
+          html
+        })
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        console.error('Resend notification failed:', res.status, errBody.slice(0, 300));
+      }
+    }
+  } catch (err) {
+    console.error('Inquiry email notification error:', err?.message || err);
+  }
+}
+
 // ============================================================
 // MAIN WORKER FETCH HANDLER
 // ============================================================
@@ -1675,6 +1798,19 @@ export default {
             'INSERT INTO inquiries (name, phone, email, company, message) VALUES (?, ?, ?, ?, ?)',
             cleanName, cleanPhone, cleanEmail, cleanCompany, cleanMessage
           );
+          const inquiryRecord = {
+            id: res.lastInsertRowid,
+            name: cleanName,
+            email: cleanEmail,
+            phone: cleanPhone,
+            company: cleanCompany,
+            message: cleanMessage
+          };
+          if (ctx && typeof ctx.waitUntil === 'function') {
+            ctx.waitUntil(notifyInquiryRecipient(request, env, inquiryRecord));
+          } else {
+            await notifyInquiryRecipient(request, env, inquiryRecord);
+          }
           return jsonResponse({ success: true, id: res.lastInsertRowid }, { isHttps });
         }
 
